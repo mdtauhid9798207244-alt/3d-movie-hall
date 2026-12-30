@@ -1,0 +1,2406 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>CineVerse 3D — Interactive Cinema Hall</title>
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+<style>
+  * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #080b12;
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    color: #f3f4f6;
+  }
+  #canvas-container {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 0;
+    touch-action: none;
+  }
+  /* Subtle film grain to prevent gradient banding */
+  #grain-overlay {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 1;
+    opacity: 0.032;
+    background-image: radial-gradient(rgba(255,255,255,0.6) 0.5px, transparent 0.5px);
+    background-size: 3px 3px;
+  }
+  .glass {
+    background: rgba(11, 15, 25, 0.72);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+  }
+  .glass-strong {
+    background: rgba(10, 14, 24, 0.86);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border: 1px solid rgba(255, 255, 255, 0.13);
+  }
+  .hud-layer {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 10;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+  .hud-interactive { pointer-events: auto; }
+  /* Custom seek range */
+  input[type="range"].seek-bar {
+    -webkit-appearance: none;
+    appearance: none;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.2);
+    outline: none;
+    cursor: pointer;
+  }
+  input[type="range"].seek-bar::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: #fb923c;
+    box-shadow: 0 0 8px rgba(251, 146, 60, 0.7);
+    cursor: pointer;
+  }
+  input[type="range"].seek-bar::-moz-range-thumb {
+    width: 12px;
+    height: 12px;
+    border: none;
+    border-radius: 50%;
+    background: #fb923c;
+    box-shadow: 0 0 8px rgba(251, 146, 60, 0.7);
+    cursor: pointer;
+  }
+  .accent-glow {
+    box-shadow: 0 0 22px rgba(249, 115, 22, 0.35);
+  }
+  #hover-tooltip {
+    position: fixed;
+    pointer-events: none;
+    z-index: 20;
+    transform: translate(-50%, -125%);
+    transition: opacity 0.12s ease;
+  }
+  @keyframes floatUpFade {
+    0% { transform: translateY(0) scale(0.85); opacity: 0; }
+    15% { opacity: 1; transform: translateY(-18px) scale(1.1); }
+    100% { transform: translateY(-120px) scale(1.25); opacity: 0; }
+  }
+  .reaction-float {
+    position: fixed;
+    pointer-events: none;
+    z-index: 28;
+    font-size: 28px;
+    animation: floatUpFade 1.8s ease-out forwards;
+  }
+  @media (max-width: 640px) {
+    .hide-mobile { display: none !important; }
+  }
+</style>
+</head>
+<body>
+  <div id="canvas-container"></div>
+  <div id="grain-overlay"></div>
+
+  <!-- Hidden file input for user's own movie -->
+  <input id="video-upload-input" type="file" accept="video/*" class="hidden" />
+  <video id="user-video" playsinline webkit-playsinline loop class="hidden"></video>
+
+  <!-- Hover Seat Tooltip -->
+  <div id="hover-tooltip" class="glass px-3 py-1.5 rounded-lg text-xs opacity-0 shadow-xl">
+    <div id="tt-title" class="font-semibold text-white">Row C · Seat 5</div>
+    <div id="tt-sub" class="text-[11px] text-amber-300/90">Center Prime · Click to sit</div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="fixed top-16 left-1/2 -translate-x-1/2 z-30 glass-strong px-4 py-2 rounded-full text-xs font-medium text-white shadow-2xl opacity-0 pointer-events-none transition-all duration-300 translate-y-[-6px]">
+    Seat Selected
+  </div>
+
+  <!-- HUD Layer -->
+  <div class="hud-layer p-3 sm:p-4">
+    <!-- Top Header -->
+    <div class="flex items-center justify-between gap-2">
+      <div class="hud-interactive glass rounded-xl px-3 py-2 flex items-center gap-2.5 shadow-lg">
+        <div class="w-7 h-7 rounded-lg bg-gradient-to-br from-orange-500 to-amber-600 flex items-center justify-center shadow-inner shrink-0">
+          <svg class="w-4 h-4 text-white" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+            <rect x="2" y="4" width="20" height="16" rx="2" />
+            <polygon points="10,9 15,12 10,15" fill="currentColor" stroke="none" />
+          </svg>
+        </div>
+        <div class="leading-tight">
+          <div class="text-xs sm:text-sm font-bold tracking-wide text-white">CINEVERSE <span class="text-orange-400">3D</span></div>
+          <div id="mode-subtitle" class="text-[10px] text-slate-300/80">Hall Overview · Click any seat</div>
+        </div>
+      </div>
+
+      <div class="hud-interactive flex items-center gap-1.5 sm:gap-2">
+        <button id="btn-party" class="glass hover:bg-white/10 transition px-3 py-2 rounded-xl text-xs font-medium text-emerald-200 flex items-center gap-1.5 cursor-pointer border border-emerald-400/25 relative">
+          <span class="w-2 h-2 rounded-full bg-emerald-400 shrink-0"></span>
+          <span class="hidden sm:inline">Invite</span>
+          <span id="party-count" class="text-[10px] font-bold bg-emerald-500/25 text-emerald-200 px-1.5 py-0.2 rounded-full">1</span>
+        </button>
+
+        <button id="btn-chat" class="glass hover:bg-white/10 transition px-3 py-2 rounded-xl text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer relative">
+          <svg class="w-3.5 h-3.5 text-sky-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path d="M21 11.5a8.38 8.38 0 01-.9 3.8 8.5 8.5 0 01-7.6 4.7 8.38 8.38 0 01-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 01-.9-3.8 8.5 8.5 0 014.7-7.6 8.38 8.38 0 013.8-.9h.5a8.48 8.48 0 018 8v.5z" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span class="hidden sm:inline">Chat</span>
+          <span id="chat-unread-badge" class="hidden absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center shadow-lg">0</span>
+        </button>
+
+        <button id="btn-movies" class="glass hover:bg-white/10 transition px-3 py-2 rounded-xl text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer">
+          <svg class="w-3.5 h-3.5 text-orange-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path d="M4 6h16M4 12h16M4 18h10" stroke-linecap="round"/>
+          </svg>
+          <span>Movies</span>
+        </button>
+
+        <button id="btn-upload" class="bg-orange-500 hover:bg-orange-400 transition px-3 py-2 rounded-xl text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer accent-glow">
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+            <path d="M12 16V4m0 0l-4 4m4-4l4 4M4 17v2a1 1 0 001 1h14a1 1 0 001-1v-2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span class="hidden sm:inline">Play Your Movie</span>
+          <span class="sm:hidden">Upload</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Center Movie Drawer (Hidden by default) -->
+    <div id="movie-modal" class="hud-interactive fixed top-16 right-3 sm:right-4 w-[calc(100vw-24px)] max-w-xs glass-strong rounded-2xl p-3.5 shadow-2xl hidden z-30">
+      <div class="flex items-center justify-between mb-2.5">
+        <div class="text-xs font-semibold uppercase tracking-wider text-slate-300">Now Playing Library</div>
+        <button id="btn-close-movies" class="text-slate-400 hover:text-white p-1 rounded-lg cursor-pointer">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path d="M6 18L18 6M6 6l12 12" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+      <div id="movie-list" class="space-y-1.5"></div>
+      <div class="mt-3 pt-2.5 border-t border-white/10">
+        <button id="btn-upload-alt" class="w-full py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-medium text-orange-300 transition flex items-center justify-center gap-1.5 cursor-pointer">
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path d="M12 5v14M5 12h14" stroke-linecap="round"/>
+          </svg>
+          <span>Load Local Video (MP4 / WebM)</span>
+        </button>
+        <p class="text-[10px] text-slate-400 text-center mt-1.5">Plays locally inside your browser — nothing is uploaded online.</p>
+      </div>
+    </div>
+
+    <!-- Selected Seat Card (Top-left below header, visible in Seat View or when selected) -->
+    <div id="seat-badge" class="hud-interactive glass rounded-xl px-3 py-2 w-fit hidden items-center gap-3 shadow-lg mt-2 self-start">
+      <div>
+        <div id="sb-label" class="text-xs font-bold text-orange-400">Row C · Seat 5</div>
+        <div id="sb-meta" class="text-[10px] text-slate-300">Center Prime · Eye Level</div>
+      </div>
+      <div class="flex items-center gap-1 border-l border-white/10 pl-2">
+        <button id="btn-seat-prev" title="Seat Left" class="w-6 h-6 rounded-md bg-white/10 hover:bg-white/20 flex items-center justify-center text-xs cursor-pointer">‹</button>
+        <button id="btn-seat-next" title="Seat Right" class="w-6 h-6 rounded-md bg-white/10 hover:bg-white/20 flex items-center justify-center text-xs cursor-pointer">›</button>
+        <button id="btn-seat-up" title="Row Back" class="w-6 h-6 rounded-md bg-white/10 hover:bg-white/20 flex items-center justify-center text-[10px] cursor-pointer">▲</button>
+        <button id="btn-seat-down" title="Row Front" class="w-6 h-6 rounded-md bg-white/10 hover:bg-white/20 flex items-center justify-center text-[10px] cursor-pointer">▼</button>
+      </div>
+    </div>
+
+    <!-- Watch Party Invite Modal -->
+    <div id="party-modal" class="hud-interactive fixed top-16 right-3 sm:right-4 w-[calc(100vw-24px)] max-w-xs glass-strong rounded-2xl p-3.5 shadow-2xl hidden z-30">
+      <div class="flex items-center justify-between mb-2.5">
+        <div class="text-xs font-semibold uppercase tracking-wider text-emerald-300">Watch Party · Invite</div>
+        <button id="btn-close-party" class="text-slate-400 hover:text-white p-1 rounded-lg cursor-pointer">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path d="M6 18L18 6M6 6l12 12" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="bg-white/5 rounded-xl p-2.5 border border-white/10 mb-3">
+        <div class="text-[10px] text-slate-400 mb-1">Room Code (Share with friends)</div>
+        <div class="flex items-center justify-between gap-2">
+          <span id="room-code-text" class="text-sm font-bold tracking-widest text-white">CV-4829</span>
+          <button id="btn-copy-invite" class="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-[11px] font-semibold text-slate-950 transition cursor-pointer">Copy Link</button>
+        </div>
+      </div>
+
+      <div class="mb-3">
+        <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Seat a Friend in Hall</div>
+        <div class="flex items-center gap-1.5">
+          <input id="friend-name-input" type="text" maxlength="18" placeholder="Friend name (e.g. Rahul)" class="flex-1 min-w-0 bg-white/10 border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-white placeholder-slate-400 outline-none focus:border-emerald-400" />
+          <button id="btn-add-friend" class="px-2.5 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-400 text-xs font-semibold text-white shrink-0 cursor-pointer">+ Add</button>
+        </div>
+      </div>
+
+      <div class="mb-2.5">
+        <div class="flex items-center justify-between mb-1.5">
+          <span class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">In Hall Now</span>
+          <button id="btn-mic-toggle" class="text-[10px] px-2 py-0.5 rounded-md bg-white/10 hover:bg-white/15 text-slate-200 cursor-pointer">Mic: OFF</button>
+        </div>
+        <div id="party-members-list" class="space-y-1.5 max-h-36 overflow-y-auto"></div>
+      </div>
+            <div id="sync-status-row" class="mt-2 pt-2 border-t border-white/10 flex items-center justify-between text-[10px]">
+        <span class="text-slate-400">Sync Status</span>
+        <span id="sync-status-badge" class="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-200 font-semibold">Local Demo</span>
+      </div>
+      <p id="sync-help-text" class="text-[10px] text-slate-400 leading-snug mt-1.5">Paste your free Firebase config in <code>FIREBASE_CONFIG</code> &amp; host on Vercel/Netlify for real cross-device invites.</p>
+    </div>
+
+    <!-- Live Chat Drawer -->
+    <div id="chat-panel" class="hud-interactive fixed top-16 right-3 sm:right-4 w-[calc(100vw-24px)] max-w-xs h-[min(410px,calc(100vh-145px))] glass-strong rounded-2xl p-3 shadow-2xl hidden z-30 flex flex-col">
+      <div class="flex items-center justify-between pb-2 border-b border-white/10">
+        <div class="flex items-center gap-2">
+          <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+          <span class="text-xs font-semibold text-white">Room Chat</span>
+          <span id="chat-room-code" class="text-[10px] text-slate-400">CV-4829</span>
+        </div>
+        <button id="btn-close-chat" class="text-slate-400 hover:text-white p-1 rounded-lg cursor-pointer">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path d="M6 18L18 6M6 6l12 12" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+
+      <div id="chat-messages" class="flex-1 overflow-y-auto py-2 space-y-2 pr-1"></div>
+
+      <div class="flex items-center justify-between gap-1 py-1.5 border-t border-white/10">
+        <button data-react="🔥" class="react-btn flex-1 py-1 rounded-lg bg-white/5 hover:bg-white/15 text-sm cursor-pointer">🔥</button>
+        <button data-react="❤️" class="react-btn flex-1 py-1 rounded-lg bg-white/5 hover:bg-white/15 text-sm cursor-pointer">❤️</button>
+        <button data-react="😂" class="react-btn flex-1 py-1 rounded-lg bg-white/5 hover:bg-white/15 text-sm cursor-pointer">😂</button>
+        <button data-react="👏" class="react-btn flex-1 py-1 rounded-lg bg-white/5 hover:bg-white/15 text-sm cursor-pointer">👏</button>
+        <button data-react="🍿" class="react-btn flex-1 py-1 rounded-lg bg-white/5 hover:bg-white/15 text-sm cursor-pointer">🍿</button>
+      </div>
+
+      <form id="chat-form" class="flex items-center gap-1.5 pt-1">
+        <input id="chat-input" type="text" placeholder="Type message..." maxlength="160" class="flex-1 min-w-0 bg-white/10 border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-white placeholder-slate-400 outline-none focus:border-sky-400" />
+        <button type="submit" class="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-xs font-semibold text-white shrink-0 cursor-pointer">Send</button>
+      </form>
+    </div>
+
+    <!-- Incoming Message Popup Card -->
+    <div id="chat-popup" class="hud-interactive fixed top-16 left-3 sm:left-4 max-w-[260px] glass-strong rounded-xl p-2.5 shadow-2xl border border-sky-400/35 hidden z-30 cursor-pointer">
+      <div class="flex items-center justify-between gap-2 mb-0.5">
+        <span id="popup-sender" class="text-[11px] font-bold text-sky-300">Friend</span>
+        <span class="text-[9px] px-1.5 py-0.2 rounded-full bg-rose-500/80 text-white font-semibold">NEW</span>
+      </div>
+      <div id="popup-text" class="text-xs text-white truncate">Awesome movie!</div>
+    </div>
+
+    <!-- Spacer -->
+    <div class="flex-1"></div>
+
+    <!-- Bottom Controls -->
+    <div class="flex flex-col sm:flex-row items-stretch sm:items-end justify-between gap-2">
+      <!-- Left Navigation / View Controls -->
+      <div class="hud-interactive flex items-center gap-1.5 flex-wrap">
+        <button id="btn-back-map" class="glass hover:bg-white/15 transition px-3 py-2 rounded-xl text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer hidden">
+          <svg class="w-3.5 h-3.5 text-orange-400" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+            <path d="M15 19l-7-7 7-7" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span>Back to Map</span>
+        </button>
+
+        <button id="btn-sit-master" class="bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 transition px-3 py-2 rounded-xl text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer accent-glow">
+          <svg class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24">
+            <path d="M5 16L3 6l5.5 4L12 4l3.5 6L21 6l-2 10H5zm0 2h14v2H5v-2z"/>
+          </svg>
+          <span>Master Seat</span>
+        </button>
+
+        <button id="btn-sit-best" class="glass hover:bg-white/15 transition px-3 py-2 rounded-xl text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer">
+          <svg class="w-3.5 h-3.5 text-orange-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
+            <path d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/>
+          </svg>
+          <span>Sit in Best Seat</span>
+        </button>
+
+        <button id="btn-screen-zoom" class="glass hover:bg-white/15 transition px-3 py-2 rounded-xl text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer hidden">
+          <svg class="w-3.5 h-3.5 text-cyan-300" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span id="zoom-label">Screen Focus</span>
+        </button>
+
+        <button id="btn-lights" class="glass hover:bg-white/15 transition px-3 py-2 rounded-xl text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer">
+          <svg class="w-3.5 h-3.5 text-amber-300" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z" stroke-linecap="round"/>
+          </svg>
+          <span id="lights-label">Lights: Dim</span>
+        </button>
+
+        <button id="btn-floor-lights" class="glass hover:bg-white/15 transition px-3 py-2 rounded-xl text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer">
+          <svg id="floor-light-icon" class="w-3.5 h-3.5 text-amber-400" fill="currentColor" viewBox="0 0 24 24">
+            <circle cx="12" cy="12" r="5"/>
+          </svg>
+          <span id="floor-lights-label">Floor Lights: ON</span>
+        </button>
+
+        <div class="relative">
+          <button id="btn-chill-up" class="glass hover:bg-white/15 transition px-3 py-2 rounded-xl text-xs font-semibold text-pink-200 flex items-center gap-1.5 cursor-pointer border border-pink-400/25">
+            <svg class="w-3.5 h-3.5 text-pink-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path d="M12 2l2.4 5.2L20 8l-4 3.8.9 5.5L12 14.8 7.1 17.3l.9-5.5L4 8l5.6-.8L12 2z" stroke-linejoin="round"/>
+            </svg>
+            <span id="chill-label">Chill Up</span>
+          </button>
+
+          <div id="chill-menu" class="glass-strong rounded-xl p-2 shadow-2xl absolute bottom-11 left-0 w-44 hidden z-30 space-y-1">
+            <button id="btn-rain-balloons" class="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-white/10 transition text-xs font-medium text-white flex items-center gap-2 cursor-pointer">
+              <span>🎈</span><span>Balloons Rain</span>
+            </button>
+            <button id="btn-rain-flowers" class="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-white/10 transition text-xs font-medium text-white flex items-center gap-2 cursor-pointer">
+              <span>🌸</span><span>Flowers Rain</span>
+            </button>
+            <button id="btn-rain-both" class="w-full text-left px-2.5 py-1.5 rounded-lg bg-pink-500/20 hover:bg-pink-500/30 transition text-xs font-semibold text-pink-200 flex items-center gap-2 cursor-pointer">
+              <span>🎉</span><span>Both (Chill Up!)</span>
+            </button>
+            <button id="btn-rain-stop" class="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-white/10 transition text-xs text-slate-300 flex items-center gap-2 cursor-pointer border-t border-white/10 pt-2 mt-1">
+              <span>⏹</span><span>Stop &amp; Clear</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="turn-hint" class="glass px-2.5 py-2 rounded-xl text-[11px] text-slate-300 hidden hide-mobile">
+          Drag to turn 360°
+        </div>
+      </div>
+
+      <!-- Right Movie Player Bar -->
+      <div class="hud-interactive glass-strong rounded-xl px-3 py-2 flex items-center gap-2.5 sm:min-w-[330px] shadow-xl">
+        <button id="btn-play" class="w-8 h-8 rounded-lg bg-orange-500 hover:bg-orange-400 transition flex items-center justify-center shrink-0 cursor-pointer">
+          <svg id="icon-pause" class="w-4 h-4 text-white" fill="currentColor" viewBox="0 0 24 24">
+            <rect x="6" y="5" width="4" height="14" rx="1"/>
+            <rect x="14" y="5" width="4" height="14" rx="1"/>
+          </svg>
+          <svg id="icon-play" class="w-4 h-4 text-white hidden" fill="currentColor" viewBox="0 0 24 24">
+            <polygon points="7,5 19,12 7,19"/>
+          </svg>
+        </button>
+
+        <div class="flex-1 min-w-0">
+          <div class="flex items-center justify-between gap-2 text-[10px] mb-1">
+            <span id="now-playing-title" class="font-semibold text-white truncate">Interstellar Horizon</span>
+            <span id="time-readout" class="text-slate-400 shrink-0 tabular-nums">0:00 / 0:30</span>
+          </div>
+          <input id="seek-slider" type="range" min="0" max="100" value="0" class="seek-bar w-full" />
+        </div>
+
+        <button id="btn-mute" title="Mute / Unmute" class="w-7 h-7 rounded-lg hover:bg-white/10 transition flex items-center justify-center shrink-0 text-slate-200 cursor-pointer">
+          <svg id="icon-vol-on" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path d="M11 5L6 9H2v6h4l5 4V5zM15.54 8.46a5 5 0 010 7.07M19.07 4.93a10 10 0 010 14.14" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <svg id="icon-vol-off" class="w-4 h-4 hidden text-slate-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path d="M11 5L6 9H2v6h4l5 4V5zM23 9l-6 6M17 9l6 6" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </div>
+
+<script>
+(function() {
+  // ─── STATE ────────────────────────────────────────────────────────────────
+  const state = {
+    mode: 'overview',          // 'overview' | 'seat'
+    screenFocused: false,      // zoom closer to screen when in seat view
+    lightPreset: 0,            // 0 = Dim, 1 = Bright, 2 = Dark
+    floorLightsOn: true,
+    selectedSeat: null,        // seat object
+    hoveredSeat: null,
+    activeMovie: 'interstellar',
+    isPlaying: true,
+    isMuted: false,
+    movieTime: 0,
+    demoDuration: 30,
+    usingLocalVideo: false,
+    localVideoName: '',
+    // Camera orbit / look state
+    orbitYaw: 0.42,
+    orbitPitch: 0.48,
+    orbitDist: 17.5,
+    seatYaw: 0,
+    seatPitch: 0.04,
+    // Smooth transitions
+    camPos: new THREE.Vector3(7.2, 8.8, 12.6),
+    camTarget: new THREE.Vector3(0, 1.4, -2.5),
+    targetCamPos: new THREE.Vector3(7.2, 8.8, 12.6),
+    targetCamLook: new THREE.Vector3(0, 1.4, -2.5),
+    transitioning: false,
+    transitionAlpha: 1,
+    startCamPos: new THREE.Vector3(),
+    startCamLook: new THREE.Vector3(),
+    targetFov: 52
+  };
+
+  const lightPresets = [
+    { label: 'Lights: Dim',    sconce: 0.95, ambient: 0.30, ceil: 0.20, step: 0.75, bg: 0x0a0d14 },
+    { label: 'Lights: Bright', sconce: 2.15, ambient: 0.85, ceil: 0.65, step: 1.0,  bg: 0x161a24 },
+    { label: 'Lights: Dark',   sconce: 0.16, ambient: 0.09, ceil: 0.04, step: 0.22, bg: 0x040509 }
+  ];
+
+  const demoMovies = [
+    { id: 'interstellar', title: 'Interstellar Horizon', sub: 'Sci-Fi · Cosmic Demo · 4K Look', badge: 'DEMO' },
+    { id: 'cyberpunk',    title: 'Neon Rain 2099',       sub: 'Cyberpunk · Night City Loop',    badge: 'DEMO' },
+    { id: 'ocean',        title: 'Abyssal Biolume',      sub: 'Nature · Deep Sapphire Ocean',   badge: 'DEMO' }
+  ];
+
+  // ─── DOM ELEMENTS ─────────────────────────────────────────────────────────
+  const container = document.getElementById('canvas-container');
+  const videoEl = document.getElementById('user-video');
+  const fileInput = document.getElementById('video-upload-input');
+  const tooltip = document.getElementById('hover-tooltip');
+  const ttTitle = document.getElementById('tt-title');
+  const ttSub = document.getElementById('tt-sub');
+  const toastEl = document.getElementById('toast');
+  const modeSub = document.getElementById('mode-subtitle');
+  const seatBadge = document.getElementById('seat-badge');
+  const sbLabel = document.getElementById('sb-label');
+  const sbMeta = document.getElementById('sb-meta');
+  const btnBackMap = document.getElementById('btn-back-map');
+  const btnSitMaster = document.getElementById('btn-sit-master');
+  const btnSitBest = document.getElementById('btn-sit-best');
+  const btnScreenZoom = document.getElementById('btn-screen-zoom');
+  const zoomLabel = document.getElementById('zoom-label');
+  const btnLights = document.getElementById('btn-lights');
+  const lightsLabel = document.getElementById('lights-label');
+  const btnFloorLights = document.getElementById('btn-floor-lights');
+  const floorLightsLabel = document.getElementById('floor-lights-label');
+  const floorLightIcon = document.getElementById('floor-light-icon');
+  const turnHint = document.getElementById('turn-hint');
+  const btnPlay = document.getElementById('btn-play');
+  const iconPlay = document.getElementById('icon-play');
+  const iconPause = document.getElementById('icon-pause');
+  const seekSlider = document.getElementById('seek-slider');
+  const timeReadout = document.getElementById('time-readout');
+  const nowPlayingTitle = document.getElementById('now-playing-title');
+  const btnMute = document.getElementById('btn-mute');
+  const iconVolOn = document.getElementById('icon-vol-on');
+  const iconVolOff = document.getElementById('icon-vol-off');
+  const movieModal = document.getElementById('movie-modal');
+  const movieList = document.getElementById('movie-list');
+
+  let toastTimer = null;
+  function showToast(msg) {
+    toastEl.textContent = msg;
+    toastEl.classList.remove('opacity-0', 'translate-y-[-6px]');
+    toastEl.classList.add('opacity-100', 'translate-y-0');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      toastEl.classList.add('opacity-0', 'translate-y-[-6px]');
+      toastEl.classList.remove('opacity-100', 'translate-y-0');
+    }, 2000);
+  }
+
+  // ─── THREE.JS SETUP ───────────────────────────────────────────────────────
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x0a0d14);
+  scene.fog = new THREE.FogExp2(0x0a0d14, 0.022);
+
+  const camera = new THREE.PerspectiveCamera(52, window.innerWidth / window.innerHeight, 0.1, 80);
+  camera.position.copy(state.camPos);
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.12;
+  renderer.outputEncoding = THREE.sRGBEncoding;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  container.appendChild(renderer.domElement);
+
+  // ─── PROCEDURAL CINEMA ENVIRONMENT MAP (Realistic Metal Reflections) ──────
+  function buildCinemaEnvMap() {
+    const envScene = new THREE.Scene();
+    envScene.background = new THREE.Color(0x0b0f18);
+
+    // Warm golden side sconce light panels
+    const warmMat = new THREE.MeshBasicMaterial({ color: 0xffc878 });
+    for (const sx of [-1, 1]) {
+      for (const sz of [-5, 0, 5]) {
+        const panel = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 4.2), warmMat);
+        panel.position.set(sx * 9.5, 2.0, sz);
+        panel.lookAt(0, 2.0, sz);
+        envScene.add(panel);
+      }
+    }
+    // Cool sapphire-white screen bounce panel
+    const scrPanel = new THREE.Mesh(
+      new THREE.PlaneGeometry(14, 6),
+      new THREE.MeshBasicMaterial({ color: 0x93c5fd })
+    );
+    scrPanel.position.set(0, 3.0, -10);
+    envScene.add(scrPanel);
+
+    // Soft overhead ceiling light strip
+    const topStrip = new THREE.Mesh(
+      new THREE.PlaneGeometry(10, 14),
+      new THREE.MeshBasicMaterial({ color: 0x475569 })
+    );
+    topStrip.position.set(0, 9.5, 0);
+    topStrip.rotation.x = Math.PI / 2;
+    envScene.add(topStrip);
+
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    pmrem.compileEquirectangularShader();
+    const envRT = pmrem.fromScene(envScene, 0.04);
+    scene.environment = envRT.texture;
+    pmrem.dispose();
+  }
+  buildCinemaEnvMap();
+
+  // ─── DYNAMIC MOVIE CANVAS TEXTURE ─────────────────────────────────────────
+  const screenCanvas = document.createElement('canvas');
+  screenCanvas.width = 640;
+  screenCanvas.height = 300;
+  const sCtx = screenCanvas.getContext('2d');
+  const canvasTexture = new THREE.CanvasTexture(screenCanvas);
+  canvasTexture.encoding = THREE.sRGBEncoding;
+  canvasTexture.minFilter = THREE.LinearFilter;
+  canvasTexture.magFilter = THREE.LinearFilter;
+
+  let videoTexture = null;
+
+  // Starfield / particles for demo movies
+  const stars = Array.from({ length: 140 }, (_, i) => ({
+    x: (Math.sin(i * 12.9898) * 43758.5453) % 1,
+    y: (Math.sin(i * 78.233) * 43758.5453) % 1,
+    s: 0.6 + (i % 4) * 0.55,
+    sp: 0.08 + (i % 7) * 0.04
+  })).map(p => ({ x: Math.abs(p.x), y: Math.abs(p.y), s: p.s, sp: p.sp }));
+
+  function renderDemoMovie(t) {
+    const w = screenCanvas.width, h = screenCanvas.height;
+    let avgR = 40, avgG = 90, avgB = 160;
+
+    if (state.activeMovie === 'interstellar') {
+      const grad = sCtx.createRadialGradient(w * 0.52, h * 0.48, 20, w * 0.52, h * 0.48, w * 0.65);
+      grad.addColorStop(0, '#0d2638');
+      grad.addColorStop(0.55, '#07121e');
+      grad.addColorStop(1, '#02050a');
+      sCtx.fillStyle = grad;
+      sCtx.fillRect(0, 0, w, h);
+
+      // Stars drifting
+      sCtx.fillStyle = 'rgba(220,240,255,0.8)';
+      for (let i = 0; i < stars.length; i++) {
+        const st = stars[i];
+        const sx = ((st.x + t * st.sp * 0.03) % 1) * w;
+        const sy = st.y * h;
+        const tw = 0.45 + 0.55 * Math.sin(t * 2.5 + i);
+        sCtx.globalAlpha = tw * 0.85;
+        sCtx.fillRect(sx, sy, st.s, st.s);
+      }
+      sCtx.globalAlpha = 1;
+
+      // Accretion ring glow
+      const cx = w * 0.52, cy = h * 0.48;
+      sCtx.save();
+      sCtx.translate(cx, cy);
+      sCtx.rotate(Math.sin(t * 0.25) * 0.08 - 0.14);
+      const ringGrad = sCtx.createLinearGradient(-190, 0, 190, 0);
+      ringGrad.addColorStop(0, 'rgba(56,189,248,0)');
+      ringGrad.addColorStop(0.25, 'rgba(125,211,252,0.85)');
+      ringGrad.addColorStop(0.5, 'rgba(255,237,213,0.95)');
+      ringGrad.addColorStop(0.75, 'rgba(251,146,60,0.8)');
+      ringGrad.addColorStop(1, 'rgba(251,146,60,0)');
+      sCtx.strokeStyle = ringGrad;
+      sCtx.lineWidth = 10 + Math.sin(t * 1.4) * 2;
+      sCtx.beginPath();
+      sCtx.ellipse(0, 0, 185, 34, 0, 0, Math.PI * 2);
+      sCtx.stroke();
+
+      sCtx.lineWidth = 3;
+      sCtx.strokeStyle = 'rgba(255,255,255,0.55)';
+      sCtx.beginPath();
+      sCtx.ellipse(0, 0, 165, 28, 0, Math.PI * 0.08, Math.PI * 0.92);
+      sCtx.stroke();
+
+      // Event horizon sphere
+      const pGrad = sCtx.createRadialGradient(-12, -12, 8, 0, 0, 56);
+      pGrad.addColorStop(0, '#0a0f18');
+      pGrad.addColorStop(0.82, '#020408');
+      pGrad.addColorStop(1, 'rgba(56,189,248,0.4)');
+      sCtx.fillStyle = pGrad;
+      sCtx.beginPath();
+      sCtx.arc(0, 0, 54, 0, Math.PI * 2);
+      sCtx.fill();
+      sCtx.restore();
+
+      // Title crawl fade
+      const titleAlpha = Math.max(0.2, Math.sin(t * 0.5) * 0.4 + 0.55);
+      sCtx.fillStyle = `rgba(226,232,240,${titleAlpha.toFixed(2)})`;
+      sCtx.font = '600 18px Inter, sans-serif';
+      sCtx.textAlign = 'center';
+      sCtx.fillText('INTERSTELLAR HORIZON', w / 2, h - 28);
+      sCtx.font = '400 10px Inter, sans-serif';
+      sCtx.fillStyle = `rgba(148,163,184,${(titleAlpha * 0.8).toFixed(2)})`;
+      sCtx.fillText('EXPERIENCE CINEMA IN 3D', w / 2, h - 13);
+
+      avgR = 55; avgG = 125; avgB = 185;
+    } else if (state.activeMovie === 'cyberpunk') {
+      const sky = sCtx.createLinearGradient(0, 0, 0, h);
+      sky.addColorStop(0, '#070a1c');
+      sky.addColorStop(0.55, '#191438');
+      sky.addColorStop(1, '#081826');
+      sCtx.fillStyle = sky;
+      sCtx.fillRect(0, 0, w, h);
+
+      // Skyline silhouettes
+      for (let i = 0; i < 18; i++) {
+        const bw = 28 + (i % 4) * 14;
+        const bh = 80 + ((i * 53) % 130);
+        const bx = ((i * 41 - t * 14) % (w + 80) + (w + 80)) % (w + 80) - 40;
+        sCtx.fillStyle = '#090b18';
+        sCtx.fillRect(bx, h - bh, bw, bh);
+        // Neon window strips
+        sCtx.fillStyle = i % 3 === 0 ? 'rgba(56,189,248,0.55)' : i % 3 === 1 ? 'rgba(244,63,94,0.45)' : 'rgba(251,146,60,0.45)';
+        for (let wy = h - bh + 12; wy < h - 14; wy += 16) {
+          sCtx.fillRect(bx + 5, wy, bw - 10, 2);
+        }
+      }
+
+      // Flying light streaks
+      for (let i = 0; i < 10; i++) {
+        const lx = ((t * (140 + i * 25) + i * 97) % (w + 180)) - 90;
+        const ly = 50 + (i * 23) % 170;
+        sCtx.fillStyle = i % 2 === 0 ? 'rgba(56,189,248,0.85)' : 'rgba(251,113,133,0.8)';
+        sCtx.fillRect(lx, ly, 42, 2.2);
+      }
+
+      // Rain
+      sCtx.strokeStyle = 'rgba(186,230,253,0.22)';
+      sCtx.lineWidth = 1;
+      for (let i = 0; i < 65; i++) {
+        const rx = ((stars[i].x * w + t * 40) % w);
+        const ry = ((stars[i].y * h + t * 320) % h);
+        sCtx.beginPath();
+        sCtx.moveTo(rx, ry);
+        sCtx.lineTo(rx - 4, ry + 14);
+        sCtx.stroke();
+      }
+      sCtx.fillStyle = 'rgba(244,244,245,0.88)';
+      sCtx.font = '700 20px Inter, sans-serif';
+      sCtx.textAlign = 'center';
+      sCtx.fillText('NEON RAIN 2099', w / 2, h - 22);
+
+      avgR = 110; avgG = 95; avgB = 205;
+    } else {
+      // Abyssal Biolume
+      const bg = sCtx.createLinearGradient(0, 0, 0, h);
+      bg.addColorStop(0, '#043247');
+      bg.addColorStop(0.5, '#031d2d');
+      bg.addColorStop(1, '#020c14');
+      sCtx.fillStyle = bg;
+      sCtx.fillRect(0, 0, w, h);
+
+      // Sun shafts
+      for (let i = 0; i < 6; i++) {
+        const sx = 90 + i * 95 + Math.sin(t * 0.4 + i) * 24;
+        const beam = sCtx.createLinearGradient(sx, 0, sx - 60, h);
+        beam.addColorStop(0, 'rgba(34,211,238,0.22)');
+        beam.addColorStop(1, 'rgba(34,211,238,0)');
+        sCtx.fillStyle = beam;
+        sCtx.beginPath();
+        sCtx.moveTo(sx - 25, 0);
+        sCtx.lineTo(sx + 30, 0);
+        sCtx.lineTo(sx - 25, h);
+        sCtx.lineTo(sx - 95, h);
+        sCtx.closePath();
+        sCtx.fill();
+      }
+
+      // Bioluminescent jellyfish / orbs
+      for (let i = 0; i < 36; i++) {
+        const ox = ((stars[i].x * w + Math.sin(t * 0.6 + i) * 32) + w) % w;
+        const oy = ((stars[i].y * h - t * (12 + (i % 5) * 4)) % h + h) % h;
+        const rad = 2.5 + (i % 5) * 2.1;
+        const og = sCtx.createRadialGradient(ox, oy, 0, ox, oy, rad * 2.2);
+        og.addColorStop(0, i % 3 === 0 ? 'rgba(110,231,183,0.9)' : 'rgba(56,189,248,0.85)');
+        og.addColorStop(1, 'rgba(6,182,212,0)');
+        sCtx.fillStyle = og;
+        sCtx.beginPath();
+        sCtx.arc(ox, oy, rad * 2.2, 0, Math.PI * 2);
+        sCtx.fill();
+      }
+
+      sCtx.fillStyle = 'rgba(207,250,254,0.9)';
+      sCtx.font = '600 18px Inter, sans-serif';
+      sCtx.textAlign = 'center';
+      sCtx.fillText('ABYSSAL BIOLUME', w / 2, h - 22);
+
+      avgR = 32; avgG = 165; avgB = 185;
+    }
+
+    // Subtle cinema letterbox frame lines
+    sCtx.fillStyle = '#020408';
+    sCtx.fillRect(0, 0, w, 10);
+    sCtx.fillRect(0, h - 10, w, 10);
+
+    canvasTexture.needsUpdate = true;
+    return { r: avgR / 255, g: avgG / 255, b: avgB / 255 };
+  }
+
+  // Initial frame
+  renderDemoMovie(0.5);
+
+  // ─── HALL ARCHITECTURE ────────────────────────────────────────────────────
+  const HALL_W = 16.4;
+  const HALL_L = 21.0;
+  const HALL_H = 8.4;
+  const SCREEN_Z = -9.6;
+
+  // Materials
+  const wallMat = new THREE.MeshStandardMaterial({ color: 0x151923, roughness: 0.88, metalness: 0.08 });
+  const slatMat = new THREE.MeshStandardMaterial({ color: 0x1c2230, roughness: 0.72, metalness: 0.14 });
+  const floorMat = new THREE.MeshStandardMaterial({ color: 0x12151e, roughness: 0.92, metalness: 0.05 });
+  const riserMat = new THREE.MeshStandardMaterial({ color: 0x171b26, roughness: 0.86, metalness: 0.08 });
+  const ceilingMat = new THREE.MeshStandardMaterial({ color: 0x0e1118, roughness: 0.95, metalness: 0.05 });
+  const trimGoldMat = new THREE.MeshStandardMaterial({ color: 0xc9964f, roughness: 0.18, metalness: 0.92, envMapIntensity: 1.55 });
+  const ledAmberMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
+  const ledSoftMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.55 });
+
+  // Main Floor
+  const mainFloor = new THREE.Mesh(new THREE.BoxGeometry(HALL_W, 0.3, HALL_L), floorMat);
+  mainFloor.position.set(0, -0.15, 0.5);
+  mainFloor.receiveShadow = true;
+  scene.add(mainFloor);
+
+  // Stage / Front Platform under screen
+  const stage = new THREE.Mesh(new THREE.BoxGeometry(HALL_W, 0.42, 3.0), riserMat);
+  stage.position.set(0, 0.21, SCREEN_Z + 1.4);
+  stage.receiveShadow = true;
+  scene.add(stage);
+
+  // Front ambient floor strip
+  const stageStrip = new THREE.Mesh(new THREE.BoxGeometry(HALL_W - 2.4, 0.04, 0.05), ledAmberMat);
+  stageStrip.position.set(0, 0.43, SCREEN_Z + 2.9);
+  scene.add(stageStrip);
+
+  // Walls
+  const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.4, HALL_H, HALL_L), wallMat);
+  leftWall.position.set(-HALL_W / 2 - 0.2, HALL_H / 2, 0.5);
+  leftWall.receiveShadow = true;
+  scene.add(leftWall);
+
+  const rightWall = new THREE.Mesh(new THREE.BoxGeometry(0.4, HALL_H, HALL_L), wallMat);
+  rightWall.position.set(HALL_W / 2 + 0.2, HALL_H / 2, 0.5);
+  rightWall.receiveShadow = true;
+  scene.add(rightWall);
+
+  const frontWall = new THREE.Mesh(new THREE.BoxGeometry(HALL_W + 0.8, HALL_H, 0.4), wallMat);
+  frontWall.position.set(0, HALL_H / 2, SCREEN_Z - 0.4);
+  scene.add(frontWall);
+
+  const backWall = new THREE.Mesh(new THREE.BoxGeometry(HALL_W + 0.8, HALL_H, 0.4), wallMat);
+  backWall.position.set(0, HALL_H / 2, 11.0);
+  scene.add(backWall);
+
+  const ceiling = new THREE.Mesh(new THREE.BoxGeometry(HALL_W + 0.8, 0.4, HALL_L + 0.8), ceilingMat);
+  ceiling.position.set(0, HALL_H + 0.2, 0.5);
+  scene.add(ceiling);
+
+  // Fluted Acoustic Vertical Slats on Left & Right Walls (matching video!)
+  const slatGeo = new THREE.BoxGeometry(0.14, HALL_H - 0.6, 0.14);
+  const slatZPositions = [];
+  for (let z = -8.4; z <= 9.6; z += 0.42) {
+    slatZPositions.push(z);
+  }
+  const slatInst = new THREE.InstancedMesh(slatGeo, slatMat, slatZPositions.length * 2);
+  const dummy = new THREE.Object3D();
+  let sIdx = 0;
+  for (const z of slatZPositions) {
+    // Left
+    dummy.position.set(-HALL_W / 2 + 0.06, HALL_H / 2, z);
+    dummy.updateMatrix();
+    slatInst.setMatrixAt(sIdx++, dummy.matrix);
+    // Right
+    dummy.position.set(HALL_W / 2 - 0.06, HALL_H / 2, z);
+    dummy.updateMatrix();
+    slatInst.setMatrixAt(sIdx++, dummy.matrix);
+  }
+  slatInst.instanceMatrix.needsUpdate = true;
+  scene.add(slatInst);
+
+  // Ceiling Acoustic Baffles
+  for (let z = -7.0; z <= 9.0; z += 2.6) {
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(HALL_W - 0.6, 0.28, 0.34), slatMat);
+    beam.position.set(0, HALL_H - 0.14, z);
+    scene.add(beam);
+  }
+
+  // ─── WARM WALL SCONCES (Signature look from the video!) ──────────────────
+  const sconceLights = [];
+  const sconceGlowMats = [];
+  const sconceZs = [-6.2, -1.8, 2.6, 7.0];
+
+  function createSconceConeTexture() {
+    const c = document.createElement('canvas');
+    c.width = 128; c.height = 256;
+    const ctx = c.getContext('2d');
+    const g = ctx.createRadialGradient(64, 128, 4, 64, 128, 120);
+    g.addColorStop(0, 'rgba(255, 198, 120, 0.65)');
+    g.addColorStop(0.45, 'rgba(251, 146, 60, 0.22)');
+    g.addColorStop(1, 'rgba(251, 146, 60, 0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 128, 256);
+    return new THREE.CanvasTexture(c);
+  }
+  const sconceConeTex = createSconceConeTexture();
+
+  // ─── BOTH-SIDE DIM FLOOR LIGHTS (Toggleable ON/OFF) ─────────────────────
+  const sideFloorGroup = new THREE.Group();
+  const sideFloorStripMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.72 });
+  const sideFloorPuckMat = new THREE.MeshBasicMaterial({ color: 0xfde68a, transparent: true, opacity: 0.85 });
+  const sideFloorPointLights = [];
+  const floorStripX = HALL_W / 2 - 0.58;
+
+  for (const side of [-1, 1]) {
+    // Low continuous dim LED floor guide strip along side aisle wall edge
+    const strip = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.035, HALL_L - 2.2), sideFloorStripMat);
+    strip.position.set(side * floorStripX, 0.04, 0.4);
+    sideFloorGroup.add(strip);
+
+    // Individual recessed dim floor puck lights along each side
+    for (let z = -7.2; z <= 9.2; z += 2.3) {
+      const puck = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 0.03, 14), sideFloorPuckMat);
+      puck.position.set(side * (floorStripX - 0.22), 0.045, z);
+      sideFloorGroup.add(puck);
+
+      // Soft wide floor glow pool on the carpet next to each puck
+      const glowMat = new THREE.MeshBasicMaterial({
+        map: sconceConeTex,
+        transparent: true,
+        opacity: 0.34,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      });
+      const glowPlane = new THREE.Mesh(new THREE.PlaneGeometry(1.35, 1.35), glowMat);
+      glowPlane.rotation.x = -Math.PI / 2;
+      glowPlane.position.set(side * (floorStripX - 0.28), 0.032, z);
+      sideFloorGroup.add(glowPlane);
+    }
+
+    // Soft dim point lights hugging the floor on both sides
+    for (const lz of [-5.2, 0.4, 6.2]) {
+      const fl = new THREE.PointLight(0xffb454, 0.48, 7.5, 2);
+      fl.position.set(side * (floorStripX - 0.45), 0.45, lz);
+      sideFloorGroup.add(fl);
+      sideFloorPointLights.push(fl);
+    }
+  }
+  scene.add(sideFloorGroup);
+
+  for (const side of [-1, 1]) {
+    for (const z of sconceZs) {
+      const wx = side * (HALL_W / 2 - 0.18);
+      // Fixture body
+      const body = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.72, 0.16), trimGoldMat);
+      body.position.set(wx, 4.1, z);
+      scene.add(body);
+
+      const coreMat = new THREE.MeshBasicMaterial({ color: 0xffd79a });
+      sconceGlowMats.push(coreMat);
+      const core = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.56, 0.08), coreMat);
+      core.position.set(wx - side * 0.01, 4.1, z);
+      scene.add(core);
+
+      // Soft light cone decal on fluted wall
+      const coneMat = new THREE.MeshBasicMaterial({
+        map: sconceConeTex,
+        transparent: true,
+        opacity: 0.7,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide
+      });
+      sconceGlowMats.push(coneMat);
+      const conePlane = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 4.8), coneMat);
+      conePlane.rotation.y = side === -1 ? Math.PI / 2 : -Math.PI / 2;
+      conePlane.position.set(side * (HALL_W / 2 - 0.16), 4.1, z);
+      scene.add(conePlane);
+
+      // Actual PointLight (warm golden amber)
+      const pLight = new THREE.PointLight(0xffb463, 0.95, 11, 2);
+      pLight.position.set(side * (HALL_W / 2 - 0.85), 4.2, z);
+      scene.add(pLight);
+      sconceLights.push(pLight);
+    }
+  }
+
+  // ─── CURVED CINEMA SCREEN & MATCHING BEZEL ────────────────────────────────
+  const SCREEN_W = 11.4;
+  const SCREEN_H = 5.2;
+  const SCREEN_Y = 3.55;
+  const SCREEN_CURVE_DEPTH = 0.92; // Gentle IMAX-style wrap curve toward audience
+
+  function createCurvedScreenGeo(width, height, depth, segX) {
+    const geo = new THREE.PlaneGeometry(width, height, segX, 1);
+    const pos = geo.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const t = x / (width / 2); // -1 to 1
+      // Parabolic gentle wrap curving forward (+z) at the outer edges
+      const zCurve = depth * (t * t);
+      pos.setZ(i, zCurve);
+    }
+    geo.computeVertexNormals();
+    return geo;
+  }
+
+  // Curved masking bezel just behind the screen
+  const frameMat = new THREE.MeshStandardMaterial({ color: 0x121620, roughness: 0.26, metalness: 0.78, envMapIntensity: 1.4, side: THREE.DoubleSide });
+  const frameOuter = new THREE.Mesh(
+    createCurvedScreenGeo(SCREEN_W + 0.58, SCREEN_H + 0.56, SCREEN_CURVE_DEPTH + 0.06, 40),
+    frameMat
+  );
+  frameOuter.position.set(0, SCREEN_Y, SCREEN_Z + 0.12);
+  scene.add(frameOuter);
+
+  const screenMat = new THREE.MeshBasicMaterial({ map: canvasTexture, side: THREE.DoubleSide });
+  const screenMesh = new THREE.Mesh(
+    createCurvedScreenGeo(SCREEN_W, SCREEN_H, SCREEN_CURVE_DEPTH, 40),
+    screenMat
+  );
+  screenMesh.position.set(0, SCREEN_Y, SCREEN_Z + 0.22);
+  scene.add(screenMesh);
+
+  // ─── BLACK CURTAIN & DARK WOOD SIDE PROSCENIUM (Next to Screen) ──────────
+  function createPleatedCurtainGeo(width, height, folds, depth) {
+    const geo = new THREE.PlaneGeometry(width, height, folds * 8, 1);
+    const pos = geo.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const u = (pos.getX(i) / width) + 0.5;
+      const z = Math.sin(u * folds * Math.PI * 2) * depth;
+      pos.setZ(i, z);
+    }
+    geo.computeVertexNormals();
+    return geo;
+  }
+
+  const blackCurtainMat = new THREE.MeshStandardMaterial({
+    color: 0x101116,
+    roughness: 0.86,
+    metalness: 0.14,
+    envMapIntensity: 0.65,
+    side: THREE.DoubleSide
+  });
+
+  const darkWoodMat = new THREE.MeshStandardMaterial({
+    color: 0x201814,
+    roughness: 0.52,
+    metalness: 0.18,
+    envMapIntensity: 0.9
+  });
+
+  // Left & Right wing fillers between curved screen edges (±5.9) and side walls (±8.2)
+  const wingWidth = 2.65;
+  for (const side of [-1, 1]) {
+    // Dark ebony acoustic wood backing panel filling the side gap cleanly
+    const woodBack = new THREE.Mesh(new THREE.BoxGeometry(wingWidth, HALL_H, 0.22), darkWoodMat);
+    woodBack.position.set(side * (SCREEN_W / 2 + wingWidth / 2 - 0.15), HALL_H / 2, SCREEN_Z + 0.55);
+    scene.add(woodBack);
+
+    // Vertical dark-wood slats along the outer wing with a brushed gold trim divider
+    for (let i = 0; i < 6; i++) {
+      const sx = side * (SCREEN_W / 2 + 1.35 + i * 0.22);
+      const wSlat = new THREE.Mesh(new THREE.BoxGeometry(0.11, HALL_H - 0.3, 0.14), darkWoodMat);
+      wSlat.position.set(sx, HALL_H / 2, SCREEN_Z + 0.68);
+      scene.add(wSlat);
+    }
+
+    // Thin brushed-gold metallic reveal strip separating wood panel & black curtain
+    const metalDivider = new THREE.Mesh(new THREE.BoxGeometry(0.055, HALL_H - 0.4, 0.08), trimGoldMat);
+    metalDivider.position.set(side * (SCREEN_W / 2 + 1.18), HALL_H / 2, SCREEN_Z + 0.78);
+    scene.add(metalDivider);
+
+    // Pleated black velvet curtain hugging the side of the curved screen
+    const curtainGeo = createPleatedCurtainGeo(1.48, HALL_H - 0.35, 6, 0.18);
+    const curtain = new THREE.Mesh(curtainGeo, blackCurtainMat);
+    curtain.position.set(side * (SCREEN_W / 2 + 0.48), HALL_H / 2, SCREEN_Z + 0.92);
+    scene.add(curtain);
+  }
+
+  // Sleek black velvet top curtain valance / dark wood header above screen
+  const topValance = new THREE.Mesh(new THREE.BoxGeometry(HALL_W, 0.95, 0.38), darkWoodMat);
+  topValance.position.set(0, HALL_H - 0.52, SCREEN_Z + 0.78);
+  scene.add(topValance);
+  const topGoldTrim = new THREE.Mesh(new THREE.BoxGeometry(HALL_W - 0.4, 0.055, 0.08), trimGoldMat);
+  topGoldTrim.position.set(0, HALL_H - 0.99, SCREEN_Z + 0.98);
+  scene.add(topGoldTrim);
+
+  // Screen bounce light illuminating front seats & walls dynamically
+  const screenBounceLight = new THREE.PointLight(0x60a5fa, 1.35, 22, 1.6);
+  screenBounceLight.position.set(0, SCREEN_Y, SCREEN_Z + 2.8);
+  scene.add(screenBounceLight);
+
+  // Global fill lights
+  const hemiLight = new THREE.HemisphereLight(0x8aa4c8, 0x2a1d17, 0.30);
+  scene.add(hemiLight);
+
+  const ceilLight = new THREE.DirectionalLight(0xdbeafe, 0.22);
+  ceilLight.position.set(0, 8.0, 2.0);
+  ceilLight.castShadow = true;
+  ceilLight.shadow.mapSize.set(1024, 1024);
+  scene.add(ceilLight);
+
+  // ─── TIERED STADIUM SEATS (Row A VIP Recliners + Rows B–G Standard) ──────
+  const seats = [];
+  const seatHitMeshes = [];
+  const seatGrid = {}; // seatGrid[rowIdx][colIdx] = seat
+
+  const rowConfigs = [
+    { name: 'A', z: -4.2, y: 0.0,  cols: 8,  isVIP: true,  tier: 'VIP Recliner' },
+    { name: 'B', z: -1.8, y: 0.48, cols: 10, isVIP: false, tier: 'Classic' },
+    { name: 'C', z: 0.1,  y: 0.96, cols: 10, isVIP: false, tier: 'Prime Center' },
+    { name: 'D', z: 2.0,  y: 1.44, cols: 10, isVIP: false, tier: 'Prime Center' },
+    { name: 'E', z: 3.9,  y: 1.92, cols: 10, isVIP: false, tier: 'Executive' },
+    { name: 'F', z: 5.8,  y: 2.40, cols: 10, isVIP: false, tier: 'Balcony' },
+    { name: 'G', z: 7.7,  y: 2.88, cols: 10, isVIP: false, tier: 'Upper Deck' }
+  ];
+
+  const matVipBase     = new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.50, metalness: 0.12 });
+  const matStdBase     = new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.62, metalness: 0.08 });
+  const matSelected    = new THREE.MeshStandardMaterial({ color: 0xf97316, emissive: 0x9a3412, emissiveIntensity: 0.55, roughness: 0.36, metalness: 0.15 });
+  const matHovered     = new THREE.MeshStandardMaterial({ color: 0xfb923c, emissive: 0x7c2d12, emissiveIntensity: 0.3, roughness: 0.42, metalness: 0.15 });
+  const matArmrest     = new THREE.MeshStandardMaterial({ color: 0x1b202d, roughness: 0.28, metalness: 0.52, envMapIntensity: 1.25 });
+  const matCupHolder   = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.14, metalness: 0.96, envMapIntensity: 1.7 });
+
+  // Shared seat geometries
+  const geoStdCushion  = new THREE.BoxGeometry(0.76, 0.18, 0.64);
+  const geoStdBack     = new THREE.BoxGeometry(0.76, 0.88, 0.18);
+  const geoStdHead     = new THREE.BoxGeometry(0.56, 0.22, 0.16);
+  const geoStdArm      = new THREE.BoxGeometry(0.11, 0.34, 0.56);
+
+  const geoVipCushion  = new THREE.BoxGeometry(0.96, 0.24, 0.82);
+  const geoVipFoot     = new THREE.BoxGeometry(0.92, 0.14, 0.48);
+  const geoVipBack     = new THREE.BoxGeometry(0.96, 0.98, 0.24);
+  const geoVipHead     = new THREE.BoxGeometry(0.70, 0.26, 0.22);
+  const geoVipArm      = new THREE.BoxGeometry(0.16, 0.40, 0.84);
+  const geoCup         = new THREE.CylinderGeometry(0.055, 0.048, 0.06, 12);
+
+  const stepEdgeMats = [];
+
+  rowConfigs.forEach((rc, rIdx) => {
+    seatGrid[rIdx] = {};
+
+    // Stepped platform riser
+    if (rIdx > 0) {
+      const riserDepth = 1.92;
+      const riser = new THREE.Mesh(
+        new THREE.BoxGeometry(HALL_W - 0.6, rc.y, riserDepth),
+        riserMat
+      );
+      riser.position.set(0, rc.y / 2, rc.z + 0.12);
+      riser.receiveShadow = true;
+      scene.add(riser);
+
+      // Subtle glowing LED step strip on left/right aisles & front edge
+      const stripMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.72 });
+      stepEdgeMats.push(stripMat);
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(HALL_W - 3.2, 0.03, 0.04), stripMat);
+      strip.position.set(0, rc.y + 0.015, rc.z - riserDepth / 2 + 0.14);
+      scene.add(strip);
+    }
+
+    // Center aisle gap
+    const spacing = rc.isVIP ? 1.24 : 1.02;
+    const aisleGap = 1.15;
+
+    for (let c = 0; c < rc.cols; c++) {
+      const half = rc.cols / 2;
+      const offsetFromCenter = c - half + 0.5;
+      const x = offsetFromCenter * spacing + (c < half ? -aisleGap / 2 : aisleGap / 2);
+
+      const group = new THREE.Group();
+      group.position.set(x, rc.y, rc.z);
+
+      const baseMat = rc.isVIP ? matVipBase : matStdBase;
+      const meshParts = [];
+
+      if (rc.isVIP) {
+        const cush = new THREE.Mesh(geoVipCushion, baseMat);
+        cush.position.set(0, 0.42, -0.05);
+        cush.castShadow = true; cush.receiveShadow = true;
+        group.add(cush); meshParts.push(cush);
+
+        const foot = new THREE.Mesh(geoVipFoot, baseMat);
+        foot.position.set(0, 0.28, -0.62);
+        foot.rotation.x = 0.28;
+        group.add(foot); meshParts.push(foot);
+
+        const back = new THREE.Mesh(geoVipBack, baseMat);
+        back.position.set(0, 0.88, 0.34);
+        back.rotation.x = -0.18;
+        back.castShadow = true;
+        group.add(back); meshParts.push(back);
+
+        const head = new THREE.Mesh(geoVipHead, baseMat);
+        head.position.set(0, 1.38, 0.42);
+        head.rotation.x = -0.08;
+        group.add(head); meshParts.push(head);
+
+        const armL = new THREE.Mesh(geoVipArm, matArmrest);
+        armL.position.set(-0.54, 0.52, -0.02);
+        group.add(armL);
+
+        const armR = new THREE.Mesh(geoVipArm, matArmrest);
+        armR.position.set(0.54, 0.52, -0.02);
+        group.add(armR);
+
+        const cupR = new THREE.Mesh(geoCup, matCupHolder);
+        cupR.position.set(0.54, 0.72, -0.34);
+        group.add(cupR);
+      } else {
+        const cush = new THREE.Mesh(geoStdCushion, baseMat);
+        cush.position.set(0, 0.38, -0.02);
+        cush.castShadow = true; cush.receiveShadow = true;
+        group.add(cush); meshParts.push(cush);
+
+        const back = new THREE.Mesh(geoStdBack, baseMat);
+        back.position.set(0, 0.82, 0.26);
+        back.rotation.x = -0.10;
+        back.castShadow = true;
+        group.add(back); meshParts.push(back);
+
+        const head = new THREE.Mesh(geoStdHead, baseMat);
+        head.position.set(0, 1.24, 0.31);
+        group.add(head); meshParts.push(head);
+
+        const armL = new THREE.Mesh(geoStdArm, matArmrest);
+        armL.position.set(-0.42, 0.48, -0.02);
+        group.add(armL);
+
+        const armR = new THREE.Mesh(geoStdArm, matArmrest);
+        armR.position.set(0.42, 0.48, -0.02);
+        group.add(armR);
+      }
+
+      // Seat number label badge on floor front / backrest? Keep clean geometry + hit box
+      const seatObj = {
+        id: `${rc.name}${c + 1}`,
+        row: rc.name,
+        rowIdx: rIdx,
+        colIdx: c,
+        num: c + 1,
+        x, y: rc.y, z: rc.z,
+        isVIP: rc.isVIP,
+        tier: rc.tier,
+        group,
+        parts: meshParts,
+        baseMat
+      };
+
+      // Add raycast metadata
+      meshParts.forEach(m => {
+        m.userData.seat = seatObj;
+        seatHitMeshes.push(m);
+      });
+
+      scene.add(group);
+      seats.push(seatObj);
+      seatGrid[rIdx][c] = seatObj;
+    }
+  });
+
+  // ─── MASTER STREAMER SEAT (Very Back Center, Elevated) ──────────────────
+  const MASTER_Y = 3.50;
+  const MASTER_Z = 9.42;
+
+  // Raised center dais platform
+  const masterDeck = new THREE.Mesh(
+    new THREE.BoxGeometry(2.75, MASTER_Y, 2.05),
+    new THREE.MeshStandardMaterial({ color: 0x1e2536, roughness: 0.42, metalness: 0.52, envMapIntensity: 1.3 })
+  );
+  masterDeck.position.set(0, MASTER_Y / 2, MASTER_Z + 0.08);
+  masterDeck.receiveShadow = true;
+  scene.add(masterDeck);
+
+  // Subtle glowing amber-cyan front/side trim on the master deck
+  const masterTrimMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.85 });
+  stepEdgeMats.push(masterTrimMat);
+  const masterTrimFront = new THREE.Mesh(new THREE.BoxGeometry(2.80, 0.045, 0.055), masterTrimMat);
+  masterTrimFront.position.set(0, MASTER_Y + 0.02, MASTER_Z - 0.94);
+  scene.add(masterTrimFront);
+  const masterTrimL = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.045, 2.06), masterTrimMat);
+  masterTrimL.position.set(-1.38, MASTER_Y + 0.02, MASTER_Z + 0.08);
+  scene.add(masterTrimL);
+  const masterTrimR = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.045, 2.06), masterTrimMat);
+  masterTrimR.position.set(1.38, MASTER_Y + 0.02, MASTER_Z + 0.08);
+  scene.add(masterTrimR);
+
+  // Master chair material (distinct luxury royal-crimson velvet/leather)
+  const matMasterBase = new THREE.MeshStandardMaterial({
+    color: 0xdc2626,
+    emissive: 0x450a0a,
+    emissiveIntensity: 0.28,
+    roughness: 0.42,
+    metalness: 0.18
+  });
+
+  const masterGroup = new THREE.Group();
+  masterGroup.position.set(0, MASTER_Y, MASTER_Z);
+  const masterParts = [];
+
+  const mCush = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.26, 0.88), matMasterBase);
+  mCush.position.set(0, 0.44, -0.05);
+  mCush.castShadow = true; mCush.receiveShadow = true;
+  masterGroup.add(mCush); masterParts.push(mCush);
+
+  const mFoot = new THREE.Mesh(new THREE.BoxGeometry(1.10, 0.14, 0.46), matMasterBase);
+  mFoot.position.set(0, 0.30, -0.64);
+  mFoot.rotation.x = 0.26;
+  masterGroup.add(mFoot); masterParts.push(mFoot);
+
+  const mBack = new THREE.Mesh(new THREE.BoxGeometry(1.18, 1.08, 0.26), matMasterBase);
+  mBack.position.set(0, 0.94, 0.36);
+  mBack.rotation.x = -0.14;
+  mBack.castShadow = true;
+  masterGroup.add(mBack); masterParts.push(mBack);
+
+  const mHead = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.28, 0.22), matMasterBase);
+  mHead.position.set(0, 1.48, 0.42);
+  mHead.rotation.x = -0.06;
+  masterGroup.add(mHead); masterParts.push(mHead);
+
+  const mArmL = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.44, 0.90), matArmrest);
+  mArmL.position.set(-0.67, 0.54, -0.02);
+  masterGroup.add(mArmL);
+  const mArmR = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.44, 0.90), matArmrest);
+  mArmR.position.set(0.67, 0.54, -0.02);
+  masterGroup.add(mArmR);
+
+  const mCupL = new THREE.Mesh(geoCup, matCupHolder);
+  mCupL.position.set(-0.67, 0.77, -0.36);
+  masterGroup.add(mCupL);
+  const mCupR = new THREE.Mesh(geoCup, matCupHolder);
+  mCupR.position.set(0.67, 0.77, -0.36);
+  masterGroup.add(mCupR);
+
+  // Soft overhead accent light just for the Master Seat silhouette
+  const masterSpot = new THREE.PointLight(0xfcd34d, 0.85, 5.5, 2);
+  masterSpot.position.set(0, MASTER_Y + 2.4, MASTER_Z - 0.1);
+  scene.add(masterSpot);
+  sconceLights.push(masterSpot);
+
+  const masterSeat = {
+    id: 'MASTER',
+    row: 'M',
+    rowIdx: rowConfigs.length,
+    colIdx: 0,
+    num: 1,
+    x: 0,
+    y: MASTER_Y,
+    z: MASTER_Z,
+    isVIP: true,
+    isMaster: true,
+    tier: 'Master Seat · Full Hall View',
+    group: masterGroup,
+    parts: masterParts,
+    baseMat: matMasterBase
+  };
+  masterParts.forEach(m => {
+    m.userData.seat = masterSeat;
+    seatHitMeshes.push(m);
+  });
+  scene.add(masterGroup);
+  seats.push(masterSeat);
+
+  function updateSeatMaterials() {
+    for (const s of seats) {
+      const m = s === state.selectedSeat ? matSelected : (s === state.hoveredSeat ? matHovered : s.baseMat);
+      for (const p of s.parts) p.material = m;
+    }
+  }
+
+  // Pre-highlight Master Seat visually in overview (with Best Seat still available)
+  const bestSeat = seats.find(s => s.row === 'C' && s.num === 5) || seats[0];
+  state.selectedSeat = masterSeat;
+  updateSeatMaterials();
+
+  // ─── CAMERA HELPERS ───────────────────────────────────────────────────────
+  function getOverviewTarget() {
+    const x = Math.sin(state.orbitYaw) * Math.cos(state.orbitPitch) * state.orbitDist;
+    const y = Math.max(2.2, Math.sin(state.orbitPitch) * state.orbitDist + 1.0);
+    const z = Math.cos(state.orbitYaw) * Math.cos(state.orbitPitch) * state.orbitDist + 1.2;
+    return {
+      pos: new THREE.Vector3(Math.max(-7.3, Math.min(7.3, x)), Math.min(7.4, y), Math.max(-7.5, Math.min(10.0, z))),
+      look: new THREE.Vector3(0, 1.55, -2.0)
+    };
+  }
+
+  function getSeatCameraPosAndLook(seat) {
+    const eyeY = seat.y + (seat.isMaster ? 1.48 : (seat.isVIP ? 1.24 : 1.18));
+    const eyeZ = seat.z + (seat.isMaster ? -0.18 : (seat.isVIP ? 0.10 : 0.08));
+    if (state.screenFocused && state.mode === 'seat') {
+      // Smooth zoom closer to screen center for pure cinema immersion
+      return {
+        pos: new THREE.Vector3(seat.x * 0.28, SCREEN_Y - 0.15, SCREEN_Z + 6.9),
+        look: new THREE.Vector3(0, SCREEN_Y, SCREEN_Z),
+        fov: 48
+      };
+    }
+    const lookDist = seat.isMaster ? 19.0 : 14.0;
+    const lx = seat.x + Math.sin(state.seatYaw) * Math.cos(state.seatPitch) * lookDist;
+    const ly = eyeY + Math.sin(state.seatPitch) * lookDist;
+    const lz = eyeZ - Math.cos(state.seatYaw) * Math.cos(state.seatPitch) * lookDist;
+    return {
+      pos: new THREE.Vector3(seat.x, eyeY, eyeZ),
+      look: new THREE.Vector3(lx, ly, lz),
+      fov: seat.isMaster ? 58 : 62
+    };
+  }
+
+  function startTransition(pos, look, fov) {
+    state.startCamPos.copy(camera.position);
+    state.startCamLook.copy(state.camTarget);
+    state.targetCamPos.copy(pos);
+    state.targetCamLook.copy(look);
+    state.targetFov = fov;
+    state.transitioning = true;
+    state.transitionAlpha = 0;
+  }
+
+  function sitInSeat(seat, announce = true) {
+    if (!seat) return;
+    state.selectedSeat = seat;
+    state.mode = 'seat';
+    state.screenFocused = false;
+    // Slight natural angle toward center of screen
+    const dx = -seat.x;
+    const dz = seat.z - SCREEN_Z;
+    state.seatYaw = seat.isMaster ? 0 : Math.atan2(dx, dz) * -1;
+    state.seatPitch = seat.isMaster ? -0.105 : (SCREEN_Y - (seat.y + 1.18)) / Math.max(4, dz) * 0.85;
+
+    updateSeatMaterials();
+    const target = getSeatCameraPosAndLook(seat);
+    startTransition(target.pos, target.look, target.fov);
+
+    // Update UI
+    const labelText = seat.isMaster ? 'Master Seat · Back Center' : `Row ${seat.row} · Seat ${seat.num}`;
+    modeSub.textContent = seat.isMaster ? 'Master Seat · Full Hall + Screen View' : `Row ${seat.row} · Seat ${seat.num} (${seat.tier})`;
+    sbLabel.textContent = labelText;
+    sbMeta.textContent = seat.isMaster ? 'Elevated Director View · Stream Ready' : `${seat.tier} · ${Math.abs(seat.x) < 1.8 ? 'Center Angle' : (seat.x < 0 ? 'Left Side' : 'Right Side')}`;
+    seatBadge.classList.remove('hidden');
+    seatBadge.classList.add('flex');
+    btnBackMap.classList.remove('hidden');
+    btnScreenZoom.classList.remove('hidden');
+    btnSitMaster.classList.add('hidden');
+    btnSitBest.classList.add('hidden');
+    turnHint.classList.remove('hidden');
+    zoomLabel.textContent = 'Screen Focus';
+
+    if (announce) showToast(seat.isMaster ? 'Master Seat Active — Full Hall View' : `Seated at ${labelText}`);
+    if (typeof pushPresence === 'function') pushPresence();
+  }
+
+  function backToMap() {
+    state.mode = 'overview';
+    state.screenFocused = false;
+    const ov = getOverviewTarget();
+    startTransition(ov.pos, ov.look, 52);
+
+    modeSub.textContent = 'Hall Overview · Click any seat';
+    seatBadge.classList.add('hidden');
+    seatBadge.classList.remove('flex');
+    btnBackMap.classList.add('hidden');
+    btnScreenZoom.classList.add('hidden');
+    btnSitMaster.classList.remove('hidden');
+    btnSitBest.classList.remove('hidden');
+    turnHint.classList.add('hidden');
+  }
+
+  // Initial overview placement
+  const initOv = getOverviewTarget();
+  camera.position.copy(initOv.pos);
+  state.camTarget.copy(initOv.look);
+  camera.lookAt(state.camTarget);
+
+  // ─── INTERACTION: DRAG, WHEEL & RAYCAST ───────────────────────────────────
+  const raycaster = new THREE.Raycaster();
+  const pointer = new THREE.Vector2();
+  let isDragging = false;
+  let dragMoved = false;
+  let lastX = 0, lastY = 0;
+
+  function updatePointer(clientX, clientY) {
+    const rect = renderer.domElement.getBoundingClientRect();
+    pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+  }
+
+  renderer.domElement.addEventListener('pointerdown', (e) => {
+    isDragging = true;
+    dragMoved = false;
+    lastX = e.clientX;
+    lastY = e.clientY;
+    movieModal.classList.add('hidden');
+    chillMenu.classList.add('hidden');
+    partyModal.classList.add('hidden');
+  });
+
+  window.addEventListener('pointermove', (e) => {
+    if (isDragging) {
+      const dx = e.clientX - lastX;
+      const dy = e.clientY - lastY;
+      if (Math.abs(dx) > 3 || Math.abs(dy) > 3) dragMoved = true;
+      lastX = e.clientX;
+      lastY = e.clientY;
+
+      state.transitioning = false;
+
+      if (state.mode === 'overview') {
+        state.orbitYaw -= dx * 0.0055;
+        state.orbitPitch = Math.max(0.18, Math.min(0.85, state.orbitPitch + dy * 0.0045));
+      } else {
+        if (state.screenFocused) state.screenFocused = false;
+        state.seatYaw -= dx * 0.0045;
+        state.seatPitch = Math.max(-0.55, Math.min(0.65, state.seatPitch - dy * 0.004));
+      }
+      return;
+    }
+
+    // Hover highlight in overview mode
+    if (state.mode === 'overview') {
+      updatePointer(e.clientX, e.clientY);
+      raycaster.setFromCamera(pointer, camera);
+      const hits = raycaster.intersectObjects(seatHitMeshes, false);
+      if (hits.length > 0) {
+        const seat = hits[0].object.userData.seat;
+        if (seat !== state.hoveredSeat) {
+          state.hoveredSeat = seat;
+          updateSeatMaterials();
+        }
+        renderer.domElement.style.cursor = 'pointer';
+        tooltip.style.left = `${e.clientX}px`;
+        tooltip.style.top = `${e.clientY}px`;
+        ttTitle.textContent = seat.isMaster ? 'Master Seat (Center Back)' : `Row ${seat.row} · Seat ${seat.num}`;
+        ttSub.textContent = seat.isMaster ? 'Full Hall + Screen · Ideal for Streaming' : `${seat.tier} · Click to sit here`;
+        tooltip.classList.remove('opacity-0');
+      } else {
+        if (state.hoveredSeat) {
+          state.hoveredSeat = null;
+          updateSeatMaterials();
+        }
+        renderer.domElement.style.cursor = 'grab';
+        tooltip.classList.add('opacity-0');
+      }
+    } else {
+      tooltip.classList.add('opacity-0');
+      renderer.domElement.style.cursor = 'grab';
+    }
+  });
+
+  window.addEventListener('pointerup', (e) => {
+    if (!isDragging) return;
+    isDragging = false;
+
+    if (!dragMoved && state.mode === 'overview') {
+      updatePointer(e.clientX, e.clientY);
+      raycaster.setFromCamera(pointer, camera);
+      const hits = raycaster.intersectObjects(seatHitMeshes, false);
+      if (hits.length > 0) {
+        const seat = hits[0].object.userData.seat;
+        tooltip.classList.add('opacity-0');
+        sitInSeat(seat, true);
+      }
+    }
+  });
+
+  renderer.domElement.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    if (state.mode === 'overview') {
+      state.orbitDist = Math.max(9.5, Math.min(20.5, state.orbitDist + e.deltaY * 0.01));
+    }
+  }, { passive: false });
+
+  // ─── UI BUTTON HANDLERS ───────────────────────────────────────────────────
+  btnBackMap.addEventListener('click', backToMap);
+  btnSitMaster.addEventListener('click', () => sitInSeat(masterSeat, true));
+  btnSitBest.addEventListener('click', () => sitInSeat(bestSeat, true));
+
+  btnScreenZoom.addEventListener('click', () => {
+    state.screenFocused = !state.screenFocused;
+    zoomLabel.textContent = state.screenFocused ? 'Seat View' : 'Screen Focus';
+    const target = getSeatCameraPosAndLook(state.selectedSeat);
+    startTransition(target.pos, target.look, target.fov);
+  });
+
+  // Adjacent seat navigation
+  function moveSeat(dr, dc) {
+    if (!state.selectedSeat) return;
+    if (state.selectedSeat.isMaster) {
+      if (dr < 0) sitInSeat(seatGrid[rowConfigs.length - 1][4], false);
+      return;
+    }
+    if (state.selectedSeat.rowIdx === rowConfigs.length - 1 && dr > 0) {
+      sitInSeat(masterSeat, false);
+      return;
+    }
+    const nr = Math.max(0, Math.min(rowConfigs.length - 1, state.selectedSeat.rowIdx + dr));
+    const maxC = rowConfigs[nr].cols - 1;
+    const nc = Math.max(0, Math.min(maxC, state.selectedSeat.colIdx + dc));
+    const next = seatGrid[nr][nc];
+    if (next && next !== state.selectedSeat) sitInSeat(next, false);
+  }
+  document.getElementById('btn-seat-prev').addEventListener('click', () => moveSeat(0, -1));
+  document.getElementById('btn-seat-next').addEventListener('click', () => moveSeat(0, 1));
+  document.getElementById('btn-seat-up').addEventListener('click', () => moveSeat(1, 0));
+  document.getElementById('btn-seat-down').addEventListener('click', () => moveSeat(-1, 0));
+
+  // Lights dimmer
+  function applyLights() {
+    const p = lightPresets[state.lightPreset];
+    lightsLabel.textContent = p.label;
+    scene.background.setHex(p.bg);
+    scene.fog.color.setHex(p.bg);
+    hemiLight.intensity = p.ambient;
+    ceilLight.intensity = p.ceil;
+    sconceLights.forEach(l => l.intensity = p.sconce);
+    sconceGlowMats.forEach(m => {
+      if (m.transparent) m.opacity = Math.min(0.95, p.sconce * 0.65);
+    });
+    stepEdgeMats.forEach(m => m.opacity = p.step);
+  }
+  btnLights.addEventListener('click', () => {
+    state.lightPreset = (state.lightPreset + 1) % lightPresets.length;
+    applyLights();
+    showToast(lightPresets[state.lightPreset].label);
+  });
+  applyLights();
+
+  function applyFloorLights() {
+    const on = state.floorLightsOn;
+    sideFloorGroup.visible = on;
+    floorLightsLabel.textContent = on ? 'Floor Lights: ON' : 'Floor Lights: OFF';
+    floorLightIcon.classList.toggle('text-amber-400', on);
+    floorLightIcon.classList.toggle('text-slate-500', !on);
+  }
+  btnFloorLights.addEventListener('click', () => {
+    state.floorLightsOn = !state.floorLightsOn;
+    applyFloorLights();
+    showToast(state.floorLightsOn ? 'Floor Lights ON' : 'Floor Lights OFF');
+  });
+  applyFloorLights();
+
+  // Movie Library Modal
+  function renderMovieList() {
+    movieList.innerHTML = '';
+    const items = [...demoMovies];
+    if (state.usingLocalVideo && state.localVideoName) {
+      items.unshift({ id: 'local', title: state.localVideoName, sub: 'Your Uploaded Movie · Local Playback', badge: 'YOURS' });
+    }
+    items.forEach(m => {
+      const active = (m.id === 'local' && state.usingLocalVideo) || (!state.usingLocalVideo && state.activeMovie === m.id);
+      const btn = document.createElement('button');
+      btn.className = `w-full text-left px-3 py-2 rounded-xl transition flex items-center justify-between gap-2 cursor-pointer ${active ? 'bg-orange-500/20 border border-orange-400/50' : 'bg-white/5 hover:bg-white/10 border border-transparent'}`;
+      btn.innerHTML = `
+        <div class="min-w-0">
+          <div class="text-xs font-semibold text-white truncate">${m.title}</div>
+          <div class="text-[10px] text-slate-400 truncate">${m.sub}</div>
+        </div>
+        <span class="text-[9px] font-bold px-1.5 py-0.5 rounded bg-white/10 ${active ? 'text-orange-300' : 'text-slate-300'} shrink-0">${active ? 'PLAYING' : m.badge}</span>
+      `;
+      btn.addEventListener('click', () => {
+        if (m.id === 'local') {
+          state.usingLocalVideo = true;
+          if (videoTexture) screenMat.map = videoTexture;
+          screenMat.needsUpdate = true;
+          videoEl.play().catch(() => {});
+          state.isPlaying = true;
+          nowPlayingTitle.textContent = state.localVideoName;
+        } else {
+          state.usingLocalVideo = false;
+          state.activeMovie = m.id;
+          state.movieTime = 0;
+          videoEl.pause();
+          screenMat.map = canvasTexture;
+          screenMat.needsUpdate = true;
+          state.isPlaying = true;
+          nowPlayingTitle.textContent = m.title;
+        }
+        updatePlayIcons();
+        renderMovieList();
+        movieModal.classList.add('hidden');
+        showToast(`Now Playing: ${m.title}`);
+      });
+      movieList.appendChild(btn);
+    });
+  }
+  renderMovieList();
+
+  document.getElementById('btn-movies').addEventListener('click', () => {
+    movieModal.classList.toggle('hidden');
+  });
+  document.getElementById('btn-close-movies').addEventListener('click', () => {
+    movieModal.classList.add('hidden');
+  });
+
+  // Upload user's own movie
+  function triggerUpload() { fileInput.click(); }
+  document.getElementById('btn-upload').addEventListener('click', triggerUpload);
+  document.getElementById('btn-upload-alt').addEventListener('click', triggerUpload);
+
+  fileInput.addEventListener('change', (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    videoEl.src = url;
+    videoEl.muted = state.isMuted;
+    videoEl.load();
+
+    if (!videoTexture) {
+      videoTexture = new THREE.VideoTexture(videoEl);
+      videoTexture.encoding = THREE.sRGBEncoding;
+      videoTexture.minFilter = THREE.LinearFilter;
+      videoTexture.magFilter = THREE.LinearFilter;
+    }
+
+    state.usingLocalVideo = true;
+    state.localVideoName = file.name.replace(/\.[^/.]+$/, '');
+    screenMat.map = videoTexture;
+    screenMat.needsUpdate = true;
+    nowPlayingTitle.textContent = state.localVideoName;
+
+    videoEl.play().then(() => {
+      state.isPlaying = true;
+      updatePlayIcons();
+    }).catch(() => {
+      state.isPlaying = false;
+      updatePlayIcons();
+      showToast('Tap Play to start video');
+    });
+
+    renderMovieList();
+    movieModal.classList.add('hidden');
+    showToast(`Loaded: ${state.localVideoName}`);
+    if (state.mode === 'overview') sitInSeat(masterSeat, false);
+  });
+
+  // Play / Pause / Mute / Seek
+  function updatePlayIcons() {
+    iconPause.classList.toggle('hidden', !state.isPlaying);
+    iconPlay.classList.toggle('hidden', state.isPlaying);
+  }
+  btnPlay.addEventListener('click', () => {
+    state.isPlaying = !state.isPlaying;
+    if (state.usingLocalVideo) {
+      if (state.isPlaying) videoEl.play().catch(() => {});
+      else videoEl.pause();
+    }
+    updatePlayIcons();
+    pushPlaybackSync();
+  });
+
+  btnMute.addEventListener('click', () => {
+    state.isMuted = !state.isMuted;
+    videoEl.muted = state.isMuted;
+    iconVolOn.classList.toggle('hidden', state.isMuted);
+    iconVolOff.classList.toggle('hidden', !state.isMuted);
+  });
+
+  seekSlider.addEventListener('input', (e) => {
+    const pct = parseFloat(e.target.value) / 100;
+    if (state.usingLocalVideo && isFinite(videoEl.duration) && videoEl.duration > 0) {
+      videoEl.currentTime = pct * videoEl.duration;
+    } else {
+      state.movieTime = pct * state.demoDuration;
+    }
+  });
+
+  function fmtTime(sec) {
+    if (!isFinite(sec) || sec < 0) return '0:00';
+    const m = Math.floor(sec / 60);
+    const s = Math.floor(sec % 60);
+    return `${m}:${s.toString().padStart(2, '0')}`;
+  }
+
+  // Keyboard shortcuts
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && state.mode === 'seat') backToMap();
+    if (e.key === 'm' || e.key === 'M') sitInSeat(masterSeat, true);
+    if (e.key === 'f' || e.key === 'F') btnFloorLights.click();
+    if (e.key === 'c' || e.key === 'C') setChillMode(chillMode === 'off' ? 'both' : 'off');
+    const tag = (document.activeElement && document.activeElement.tagName) || '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    if (e.key === ' ') {
+      e.preventDefault();
+      btnPlay.click();
+    }
+    if (state.mode === 'seat') {
+      if (e.key === 'ArrowLeft') moveSeat(0, -1);
+      if (e.key === 'ArrowRight') moveSeat(0, 1);
+      if (e.key === 'ArrowUp') moveSeat(1, 0);
+      if (e.key === 'ArrowDown') moveSeat(-1, 0);
+    }
+  });
+
+  // Resize handling
+  window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+
+  // ─── CHILL UP MOOD: 3D BALLOONS & FLOWERS SHOWER ─────────────────────────
+  const chillGroup = new THREE.Group();
+  scene.add(chillGroup);
+  const chillParticles = [];
+  let chillMode = 'off'; // 'off' | 'balloons' | 'flowers' | 'both'
+  let chillSpawnAcc = 0;
+
+  const balloonGeo = new THREE.SphereGeometry(0.24, 14, 12);
+  balloonGeo.scale(0.88, 1.12, 0.88);
+  const balloonKnotGeo = new THREE.ConeGeometry(0.055, 0.09, 8);
+  const stringGeo = new THREE.CylinderGeometry(0.006, 0.006, 0.62, 4);
+  const stringMat = new THREE.MeshBasicMaterial({ color: 0xe5e7eb, transparent: true, opacity: 0.55 });
+  const balloonPalette = [0xf43f5e, 0xfb923c, 0xfbbf24, 0x38bdf8, 0xa855f7, 0x34d399, 0xf472b6];
+  const balloonMats = balloonPalette.map(c => new THREE.MeshStandardMaterial({
+    color: c, roughness: 0.22, metalness: 0.08, emissive: c, emissiveIntensity: 0.14
+  }));
+
+  const petalGeo = new THREE.CircleGeometry(0.11, 6);
+  petalGeo.scale(1.0, 1.38, 1.0);
+  const petalPalette = [0xfb7185, 0xf43f5e, 0xfde047, 0xfba94c, 0xfbcfe8, 0xffedd5];
+  const petalMats = petalPalette.map(c => new THREE.MeshBasicMaterial({
+    color: c, side: THREE.DoubleSide, transparent: true, opacity: 0.92
+  }));
+
+  function spawnChillItem(type) {
+    if (chillParticles.length > 130) return;
+    const x = (Math.random() - 0.5) * (HALL_W - 2.6);
+    const z = -7.6 + Math.random() * 16.0;
+    const y = HALL_H - 0.25;
+
+    if (type === 'balloon') {
+      const g = new THREE.Group();
+      const mat = balloonMats[Math.floor(Math.random() * balloonMats.length)];
+      const body = new THREE.Mesh(balloonGeo, mat);
+      g.add(body);
+      const knot = new THREE.Mesh(balloonKnotGeo, mat);
+      knot.position.y = -0.28;
+      knot.rotation.x = Math.PI;
+      g.add(knot);
+      const str = new THREE.Mesh(stringGeo, stringMat);
+      str.position.y = -0.60;
+      g.add(str);
+      g.position.set(x, y, z);
+      const sc = 0.8 + Math.random() * 0.42;
+      g.scale.setScalar(sc);
+      chillGroup.add(g);
+      chillParticles.push({
+        type: 'balloon',
+        mesh: g,
+        vy: -(0.75 + Math.random() * 0.55),
+        swayAmp: 0.35 + Math.random() * 0.35,
+        swaySpd: 1.1 + Math.random() * 1.1,
+        phase: Math.random() * Math.PI * 2,
+        rotSpd: (Math.random() - 0.5) * 0.6,
+        baseX: x
+      });
+    } else {
+      const mat = petalMats[Math.floor(Math.random() * petalMats.length)];
+      const p = new THREE.Mesh(petalGeo, mat);
+      p.position.set(x, y, z);
+      p.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
+      const sc = 0.75 + Math.random() * 0.65;
+      p.scale.setScalar(sc);
+      chillGroup.add(p);
+      chillParticles.push({
+        type: 'flower',
+        mesh: p,
+        vy: -(1.05 + Math.random() * 0.75),
+        swayAmp: 0.55 + Math.random() * 0.5,
+        swaySpd: 1.8 + Math.random() * 1.8,
+        phase: Math.random() * Math.PI * 2,
+        rx: (Math.random() - 0.5) * 2.8,
+        ry: (Math.random() - 0.5) * 2.8,
+        rz: (Math.random() - 0.5) * 2.8,
+        baseX: x
+      });
+    }
+  }
+
+  function setChillMode(mode) {
+    chillMode = mode;
+    chillMenu.classList.add('hidden');
+    const labels = {
+      off: 'Chill Up',
+      balloons: 'Balloons ON',
+      flowers: 'Flowers ON',
+      both: 'Chill Up! ON'
+    };
+    chillLabel.textContent = labels[mode] || 'Chill Up';
+    if (mode === 'off') {
+      for (const p of chillParticles) chillGroup.remove(p.mesh);
+      chillParticles.length = 0;
+      showToast('Chill Up cleared');
+    } else {
+      const burstCount = mode === 'both' ? 28 : 20;
+      for (let i = 0; i < burstCount; i++) {
+        const t = mode === 'both' ? (Math.random() < 0.4 ? 'balloon' : 'flower') : (mode === 'balloons' ? 'balloon' : 'flower');
+        spawnChillItem(t);
+        const last = chillParticles[chillParticles.length - 1];
+        if (last) last.mesh.position.y = HALL_H - 0.3 - Math.random() * 2.8;
+      }
+      showToast(mode === 'both' ? '🎉 Balloons & Flowers Rain!' : (mode === 'balloons' ? '🎈 Balloons Rain!' : '🌸 Flowers Rain!'));
+    }
+    if (typeof pushChillSync === 'function') pushChillSync(mode);
+  }
+
+  function updateChillParticles(dt, nowSec) {
+    if (chillMode !== 'off') {
+      const rate = chillMode === 'both' ? 0.08 : (chillMode === 'flowers' ? 0.075 : 0.22);
+      chillSpawnAcc += dt;
+      while (chillSpawnAcc >= rate) {
+        chillSpawnAcc -= rate;
+        const t = chillMode === 'both' ? (Math.random() < 0.32 ? 'balloon' : 'flower') : (chillMode === 'balloons' ? 'balloon' : 'flower');
+        spawnChillItem(t);
+      }
+    }
+    for (let i = chillParticles.length - 1; i >= 0; i--) {
+      const p = chillParticles[i];
+      p.mesh.position.y += p.vy * dt;
+      p.mesh.position.x = p.baseX + Math.sin(nowSec * p.swaySpd + p.phase) * p.swayAmp;
+      if (p.type === 'balloon') {
+        p.mesh.rotation.y += p.rotSpd * dt;
+        p.mesh.rotation.z = Math.sin(nowSec * p.swaySpd + p.phase) * 0.14;
+      } else {
+        p.mesh.rotation.x += p.rx * dt;
+        p.mesh.rotation.y += p.ry * dt;
+        p.mesh.rotation.z += p.rz * dt;
+      }
+      if (p.mesh.position.y < -0.5) {
+        chillGroup.remove(p.mesh);
+        chillParticles.splice(i, 1);
+      }
+    }
+  }
+
+  const btnChillUp = document.getElementById('btn-chill-up');
+  const chillMenu = document.getElementById('chill-menu');
+  const chillLabel = document.getElementById('chill-label');
+  btnChillUp.addEventListener('click', (e) => {
+    e.stopPropagation();
+    chillMenu.classList.toggle('hidden');
+  });
+  document.getElementById('btn-rain-balloons').addEventListener('click', () => setChillMode('balloons'));
+  document.getElementById('btn-rain-flowers').addEventListener('click', () => setChillMode('flowers'));
+  document.getElementById('btn-rain-both').addEventListener('click', () => setChillMode('both'));
+  document.getElementById('btn-rain-stop').addEventListener('click', () => setChillMode('off'));
+
+  // ─── FIREBASE REALTIME CONFIG (Paste your free Firebase config here) ─────
+  const FIREBASE_CONFIG = {
+    apiKey: "",
+    authDomain: "",
+    databaseURL: "",
+    projectId: "",
+    storageBucket: "",
+    messagingSenderId: "",
+    appId: ""
+  };
+
+  // ─── WATCH PARTY: INVITE, 3D FRIEND AVATARS & LIVE CHAT ──────────────────
+  const urlParams = new URLSearchParams(window.location.search);
+  const urlRoom = (urlParams.get('room') || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
+  const roomCode = urlRoom || ('CV-' + String(Math.floor(1000 + Math.random() * 8999)));
+  const myUid = 'u_' + Math.random().toString(36).slice(2, 10);
+  const myColor = [0x38bdf8, 0x34d399, 0xa855f7, 0xf472b6, 0xfacc15][Math.floor(Math.random() * 5)];
+  const myDisplayName = (urlParams.get('name') || '').trim().slice(0, 16) || ('Viewer-' + myUid.slice(2, 5).toUpperCase());
+
+  let fbDb = null;
+  let fbRoomRef = null;
+  let isLiveSync = false;
+  const remoteAvatars = {}; // uid -> { name, seatId, color, avatarGroup }
+  let suppressRemoteSync = false;
+  document.getElementById('room-code-text').textContent = roomCode;
+  document.getElementById('chat-room-code').textContent = roomCode;
+
+  const btnParty = document.getElementById('btn-party');
+  const partyModal = document.getElementById('party-modal');
+  const btnChat = document.getElementById('btn-chat');
+  const chatPanel = document.getElementById('chat-panel');
+  const chatUnreadBadge = document.getElementById('chat-unread-badge');
+  const partyCountEl = document.getElementById('party-count');
+  const partyMembersList = document.getElementById('party-members-list');
+  const chatMessagesEl = document.getElementById('chat-messages');
+  const chatForm = document.getElementById('chat-form');
+  const chatInput = document.getElementById('chat-input');
+  const friendNameInput = document.getElementById('friend-name-input');
+  const chatPopup = document.getElementById('chat-popup');
+  const popupSender = document.getElementById('popup-sender');
+  const popupText = document.getElementById('popup-text');
+  const btnMicToggle = document.getElementById('btn-mic-toggle');
+
+  let micOn = false;
+  let unreadCount = 0;
+  let popupTimer = null;
+  const partyFriends = []; // { id, name, seat, color, avatarGroup }
+  const friendAvatarColors = [0x38bdf8, 0x34d399, 0xa855f7, 0xf472b6, 0xfacc15];
+  const friendGroupContainer = new THREE.Group();
+  scene.add(friendGroupContainer);
+
+  function createFriendAvatar(name, seat, hexColor) {
+    const g = new THREE.Group();
+    const bodyMat = new THREE.MeshStandardMaterial({ color: hexColor, roughness: 0.45, metalness: 0.15 });
+    const headMat = new THREE.MeshStandardMaterial({ color: 0xfde68a, roughness: 0.55, metalness: 0.05 });
+
+    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.20, 0.24, 0.52, 12), bodyMat);
+    torso.position.set(0, 0.72, 0.02);
+    g.add(torso);
+
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.18, 14, 12), headMat);
+    head.position.set(0, 1.14, 0.02);
+    g.add(head);
+
+    // Floating crisp name tag sprite above avatar
+    const c = document.createElement('canvas');
+    c.width = 256; c.height = 64;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = 'rgba(10, 14, 24, 0.85)';
+    ctx.beginPath();
+    if (ctx.roundRect) {
+      ctx.roundRect(24, 10, 208, 44, 18);
+    } else {
+      ctx.rect(24, 10, 208, 44);
+    }
+    ctx.fill();
+    ctx.strokeStyle = '#' + hexColor.toString(16).padStart(6, '0');
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 24px Inter, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(name.slice(0, 12), 128, 33);
+
+    const tex = new THREE.CanvasTexture(c);
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true }));
+    sp.scale.set(1.15, 0.29, 1);
+    sp.position.set(0, 1.56, 0.02);
+    g.add(sp);
+
+    g.position.set(seat.x, seat.y, seat.z);
+    return g;
+  }
+
+  function findOpenSeatForFriend() {
+    const taken = new Set(partyFriends.map(f => f.seat.id));
+    if (state.selectedSeat) taken.add(state.selectedSeat.id);
+    const base = state.selectedSeat || bestSeat;
+    const candidates = seats.filter(s => !taken.has(s.id) && !s.isMaster);
+    candidates.sort((a, b) => {
+      const da = Math.hypot(a.x - base.x, a.z - base.z);
+      const db = Math.hypot(b.x - base.x, b.z - base.z);
+      return da - db;
+    });
+    return candidates[0] || null;
+  }
+
+  function renderPartyMembers() {
+    partyCountEl.textContent = String(1 + partyFriends.length);
+    partyMembersList.innerHTML = '';
+
+    const youRow = document.createElement('div');
+    youRow.className = 'flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-white/5 text-xs';
+    youRow.innerHTML = `<div class="flex items-center gap-2"><span class="w-2 h-2 rounded-full bg-orange-400"></span><span class="font-semibold text-white">You (Host)</span></div><span class="text-[10px] text-slate-400">${state.selectedSeat ? (state.selectedSeat.isMaster ? 'Master Seat' : 'Row ' + state.selectedSeat.row + '·' + state.selectedSeat.num) : 'Overview'}</span>`;
+    partyMembersList.appendChild(youRow);
+
+    partyFriends.forEach(f => {
+      const row = document.createElement('div');
+      row.className = 'flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-white/5 text-xs';
+      const hex = '#' + f.color.toString(16).padStart(6, '0');
+      row.innerHTML = `<div class="flex items-center gap-2 min-w-0"><span class="w-2 h-2 rounded-full shrink-0" style="background:${hex}"></span><span class="font-medium text-white truncate">${f.name}</span><span class="text-[10px] text-slate-400 shrink-0">${f.seat.row}${f.seat.num}</span></div>`;
+      const rmBtn = document.createElement('button');
+      rmBtn.className = 'text-[10px] text-rose-300 hover:text-rose-200 px-1.5 cursor-pointer shrink-0';
+      rmBtn.textContent = 'Remove';
+      rmBtn.addEventListener('click', () => {
+        friendGroupContainer.remove(f.avatarGroup);
+        const idx = partyFriends.indexOf(f);
+        if (idx >= 0) partyFriends.splice(idx, 1);
+        renderPartyMembers();
+        addChatMessage('System', `${f.name} left the hall.`, true);
+      });
+      row.appendChild(rmBtn);
+      partyMembersList.appendChild(row);
+    });
+  }
+
+  function spawnFloatingReaction(emoji) {
+    const el = document.createElement('div');
+    el.className = 'reaction-float';
+    el.textContent = emoji;
+    el.style.left = `${28 + Math.random() * 44}vw`;
+    el.style.bottom = '86px';
+    document.body.appendChild(el);
+    setTimeout(() => el.remove(), 1850);
+  }
+
+  function updateUnreadBadge() {
+    if (unreadCount > 0) {
+      chatUnreadBadge.textContent = String(unreadCount);
+      chatUnreadBadge.classList.remove('hidden');
+    } else {
+      chatUnreadBadge.classList.add('hidden');
+    }
+  }
+
+  function addChatMessage(sender, text, isSystem = false, isSelf = false) {
+    const now = new Date();
+    const ts = `${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}`;
+    const wrap = document.createElement('div');
+    if (isSystem) {
+      wrap.className = 'text-[10px] text-center text-slate-400 italic';
+      wrap.textContent = text;
+    } else {
+      wrap.className = `flex flex-col ${isSelf ? 'items-end' : 'items-start'}`;
+      wrap.innerHTML = `
+        <div class="text-[9px] text-slate-400 mb-0.5 px-1">${sender} · ${ts}</div>
+        <div class="max-w-[90%] px-2.5 py-1.5 rounded-xl text-xs leading-snug ${isSelf ? 'bg-sky-500/85 text-white' : 'bg-white/10 text-slate-100'}"></div>
+      `;
+      wrap.lastElementChild.textContent = text;
+    }
+    chatMessagesEl.appendChild(wrap);
+    chatMessagesEl.scrollTop = chatMessagesEl.scrollHeight;
+
+    if (!isSelf && !isSystem && chatPanel.classList.contains('hidden')) {
+      unreadCount += 1;
+      updateUnreadBadge();
+      popupSender.textContent = sender;
+      popupText.textContent = text;
+      chatPopup.classList.remove('hidden');
+      clearTimeout(popupTimer);
+      popupTimer = setTimeout(() => chatPopup.classList.add('hidden'), 3800);
+    }
+  }
+
+  const friendReplies = [
+    'Bhai curved screen zabardast lag raha hai! 🔥',
+    'Master Seat se view ekdum real theatre jaisa hai!',
+    'Chill Up mode chalao is scene pe! 🎉',
+    'Popcorn ready hai, movie mast chal rahi hai 🍿',
+    'Ekdam cinema hall wali vibe aa rahi hai!'
+  ];
+
+  function addFriendByName(rawName) {
+    const name = (rawName || '').trim() || `Dost ${partyFriends.length + 1}`;
+    const seat = findOpenSeatForFriend();
+    if (!seat) {
+      showToast('Hall full hai!');
+      return;
+    }
+    const color = friendAvatarColors[partyFriends.length % friendAvatarColors.length];
+    const avatarGroup = createFriendAvatar(name, seat, color);
+    friendGroupContainer.add(avatarGroup);
+    partyFriends.push({ id: Date.now() + Math.random(), name, seat, color, avatarGroup });
+    renderPartyMembers();
+    friendNameInput.value = '';
+    showToast(`${name} joined at Row ${seat.row} · Seat ${seat.num}`);
+    addChatMessage('System', `${name} joined the hall (Row ${seat.row} · Seat ${seat.num}).`, true);
+    setTimeout(() => {
+      if (partyFriends.some(f => f.name === name)) {
+        addChatMessage(name, friendReplies[partyFriends.length % friendReplies.length], false, false);
+      }
+    }, 1100);
+  }
+
+  btnParty.addEventListener('click', (e) => {
+    e.stopPropagation();
+    chatPanel.classList.add('hidden');
+    movieModal.classList.add('hidden');
+    partyModal.classList.toggle('hidden');
+    renderPartyMembers();
+  });
+  document.getElementById('btn-close-party').addEventListener('click', () => partyModal.classList.add('hidden'));
+
+  btnChat.addEventListener('click', (e) => {
+    e.stopPropagation();
+    partyModal.classList.add('hidden');
+    movieModal.classList.add('hidden');
+    const willOpen = chatPanel.classList.contains('hidden');
+    chatPanel.classList.toggle('hidden');
+    if (willOpen) {
+      unreadCount = 0;
+      updateUnreadBadge();
+      chatPopup.classList.add('hidden');
+      chatInput.focus();
+    }
+  });
+  document.getElementById('btn-close-chat').addEventListener('click', () => chatPanel.classList.add('hidden'));
+  chatPopup.addEventListener('click', () => {
+    chatPopup.classList.add('hidden');
+    chatPanel.classList.remove('hidden');
+    unreadCount = 0;
+    updateUnreadBadge();
+  });
+
+  document.getElementById('btn-copy-invite').addEventListener('click', () => {
+    const baseHref = window.location.origin && window.location.origin !== 'null'
+      ? (window.location.origin + window.location.pathname)
+      : 'https://YOUR-SITE.vercel.app/';
+    const shareText = `${baseHref}?room=${roomCode}`;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(shareText).catch(() => {});
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = shareText;
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); } catch (err) {}
+      ta.remove();
+    }
+    showToast(`Copied! Room Code: ${roomCode}`);
+  });
+
+  document.getElementById('btn-add-friend').addEventListener('click', () => addFriendByName(friendNameInput.value));
+  friendNameInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      addFriendByName(friendNameInput.value);
+    }
+  });
+
+  btnMicToggle.addEventListener('click', () => {
+    micOn = !micOn;
+    btnMicToggle.textContent = micOn ? 'Mic: ON' : 'Mic: OFF';
+    btnMicToggle.classList.toggle('bg-emerald-500/30', micOn);
+    btnMicToggle.classList.toggle('text-emerald-200', micOn);
+    showToast(micOn ? 'Voice Mic Preview ON' : 'Voice Mic Muted');
+  });
+
+  chatForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const txt = chatInput.value.trim();
+    if (!txt) return;
+    addChatMessage('You', txt, false, true);
+    if (isLiveSync && fbRoomRef) {
+      fbRoomRef.child('messages').push({ sender: myDisplayName, text: txt, by: myUid, ts: Date.now() }).catch(() => {});
+    }
+    chatInput.value = '';
+    if (!isLiveSync && partyFriends.length > 0) {
+      const f = partyFriends[Math.floor(Math.random() * partyFriends.length)];
+      setTimeout(() => {
+        addChatMessage(f.name, friendReplies[Math.floor(Math.random() * friendReplies.length)], false, false);
+      }, 950);
+    }
+  });
+
+  document.querySelectorAll('.react-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const em = btn.getAttribute('data-react');
+      spawnFloatingReaction(em);
+      addChatMessage('You', em, false, true);
+      if (isLiveSync && fbRoomRef) {
+        fbRoomRef.child('messages').push({ sender: myDisplayName, text: em, emoji: em, by: myUid, ts: Date.now() }).catch(() => {});
+      }
+    });
+  });
+
+  function pushPresence() {
+    if (!isLiveSync || !fbRoomRef) return;
+    const seatId = state.selectedSeat ? state.selectedSeat.id : 'OVERVIEW';
+    fbRoomRef.child('members/' + myUid).set({
+      name: myDisplayName,
+      seatId,
+      color: myColor,
+      updatedAt: Date.now()
+    }).catch(() => {});
+  }
+
+  function pushPlaybackSync() {
+    if (!isLiveSync || !fbRoomRef || suppressRemoteSync) return;
+    fbRoomRef.child('playback').set({
+      movie: state.activeMovie,
+      isPlaying: state.isPlaying,
+      time: state.usingLocalVideo ? (videoEl.currentTime || 0) : state.movieTime,
+      by: myUid,
+      updatedAt: Date.now()
+    }).catch(() => {});
+  }
+
+  function pushChillSync(mode) {
+    if (!isLiveSync || !fbRoomRef || suppressRemoteSync) return;
+    fbRoomRef.child('chill').set({
+      mode,
+      by: myUid,
+      updatedAt: Date.now()
+    }).catch(() => {});
+  }
+
+  function initFirebaseSync() {
+    const syncBadge = document.getElementById('sync-status-badge');
+    const syncHelp = document.getElementById('sync-help-text');
+    const hasConfig = Boolean(FIREBASE_CONFIG.apiKey && FIREBASE_CONFIG.databaseURL && window.firebase);
+    if (!hasConfig) return;
+
+    try {
+      if (!firebase.apps.length) firebase.initializeApp(FIREBASE_CONFIG);
+      fbDb = firebase.database();
+      fbRoomRef = fbDb.ref('cineverse_rooms/' + roomCode);
+      isLiveSync = true;
+
+      if (syncBadge) {
+        syncBadge.textContent = 'LIVE SYNC';
+        syncBadge.className = 'px-2 py-0.5 rounded-full bg-emerald-500/25 text-emerald-300 font-bold';
+      }
+      if (syncHelp) {
+        syncHelp.textContent = 'Connected! Share the Copy Link URL with friends so they join this exact 3D room live.';
+      }
+
+      // Presence with automatic cleanup on disconnect
+      const myRef = fbRoomRef.child('members/' + myUid);
+      myRef.onDisconnect().remove();
+      pushPresence();
+
+      // Render remote friends in 3D seats live
+      fbRoomRef.child('members').on('value', (snap) => {
+        const data = snap.val() || {};
+        // Remove departed friends
+        for (const uid of Object.keys(remoteAvatars)) {
+          if (!data[uid]) {
+            friendGroupContainer.remove(remoteAvatars[uid].avatarGroup);
+            delete remoteAvatars[uid];
+          }
+        }
+        // Add or move active remote friends
+        for (const [uid, info] of Object.entries(data)) {
+          if (uid === myUid || !info) continue;
+          const targetSeat = seats.find(s => s.id === info.seatId) || bestSeat;
+          if (!remoteAvatars[uid]) {
+            const av = createFriendAvatar(info.name || 'Friend', targetSeat, info.color || 0x38bdf8);
+            friendGroupContainer.add(av);
+            remoteAvatars[uid] = { name: info.name, seat: targetSeat, color: info.color || 0x38bdf8, avatarGroup: av };
+          } else {
+            remoteAvatars[uid].avatarGroup.position.set(targetSeat.x, targetSeat.y, targetSeat.z);
+            remoteAvatars[uid].seat = targetSeat;
+          }
+        }
+      });
+
+      // Live room chat messages
+      const startTime = Date.now() - 1000;
+      fbRoomRef.child('messages').limitToLast(40).on('child_added', (snap) => {
+        const msg = snap.val();
+        if (!msg || !msg.text) return;
+        if (msg.by === myUid) return; // Already shown locally
+        if (msg.ts && msg.ts < startTime) {
+          addChatMessage(msg.sender || 'Friend', msg.text, false, false);
+        } else {
+          addChatMessage(msg.sender || 'Friend', msg.text, false, false);
+          if (msg.emoji) spawnFloatingReaction(msg.emoji);
+        }
+      });
+
+      // Live playback sync
+      fbRoomRef.child('playback').on('value', (snap) => {
+        const p = snap.val();
+        if (!p || p.by === myUid) return;
+        suppressRemoteSync = true;
+        if (!state.usingLocalVideo && p.movie && p.movie !== state.activeMovie) {
+          state.activeMovie = p.movie;
+          const mObj = demoMovies.find(m => m.id === p.movie);
+          if (mObj) nowPlayingTitle.textContent = mObj.title;
+        }
+        state.isPlaying = Boolean(p.isPlaying);
+        if (typeof p.time === 'number' && !state.usingLocalVideo) state.movieTime = p.time;
+        updatePlayIcons();
+        suppressRemoteSync = false;
+      });
+
+      // Live Chill Up mode sync
+      fbRoomRef.child('chill').on('value', (snap) => {
+        const c = snap.val();
+        if (!c || c.by === myUid) return;
+        suppressRemoteSync = true;
+        setChillMode(c.mode || 'off');
+        suppressRemoteSync = false;
+      });
+
+      addChatMessage('System', `Connected to Live Room ${roomCode}! Share your invite link.`, true);
+    } catch (err) {
+      isLiveSync = false;
+    }
+  }
+
+  addChatMessage('System', `Watch Party Room ${roomCode} ready! Invite a friend to sit beside you.`, true);
+  renderPartyMembers();
+  initFirebaseSync();
+
+  // ─── ANIMATION LOOP ───────────────────────────────────────────────────────
+  let lastNow = performance.now();
+  function animate(now) {
+    requestAnimationFrame(animate);
+    const dt = Math.min(0.05, (now - lastNow) / 1000);
+    lastNow = now;
+
+    // Update movie playback
+    if (state.usingLocalVideo) {
+      const dur = videoEl.duration || 0;
+      const cur = videoEl.currentTime || 0;
+      timeReadout.textContent = `${fmtTime(cur)} / ${fmtTime(dur)}`;
+      if (dur > 0) seekSlider.value = ((cur / dur) * 100).toFixed(1);
+      // Warm gentle screen glow bounce while playing video
+      const pulse = 1.2 + Math.sin(now * 0.002) * 0.14;
+      screenBounceLight.intensity = state.isPlaying ? pulse : 0.7;
+      screenBounceLight.color.setRGB(0.65, 0.78, 0.96);
+    } else {
+      if (state.isPlaying) {
+        state.movieTime = (state.movieTime + dt) % state.demoDuration;
+      }
+      const c = renderDemoMovie(state.movieTime);
+      screenBounceLight.color.setRGB(c.r, c.g, c.b);
+      screenBounceLight.intensity = 1.25 + Math.sin(now * 0.003) * 0.18;
+      timeReadout.textContent = `${fmtTime(state.movieTime)} / ${fmtTime(state.demoDuration)}`;
+      seekSlider.value = ((state.movieTime / state.demoDuration) * 100).toFixed(1);
+    }
+
+    // Weighted cubic ease-in-out camera transitions
+    if (state.transitioning) {
+      state.transitionAlpha = Math.min(1, state.transitionAlpha + dt * 1.45);
+      const t = state.transitionAlpha;
+      const ease = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+      camera.position.lerpVectors(state.startCamPos, state.targetCamPos, ease);
+      state.camTarget.lerpVectors(state.startCamLook, state.targetCamLook, ease);
+      camera.fov += (state.targetFov - camera.fov) * 0.12;
+      camera.updateProjectionMatrix();
+      camera.lookAt(state.camTarget);
+      if (t >= 1) state.transitioning = false;
+    } else {
+      // Smooth damped camera tracking
+      const goal = state.mode === 'overview' ? getOverviewTarget() : getSeatCameraPosAndLook(state.selectedSeat);
+      camera.position.lerp(goal.pos, 0.12);
+      state.camTarget.lerp(goal.look, 0.14);
+      if (state.mode === 'seat') {
+        camera.fov += ((goal.fov || 62) - camera.fov) * 0.1;
+        camera.updateProjectionMatrix();
+      }
+      camera.lookAt(state.camTarget);
+    }
+
+    updateChillParticles(dt, now * 0.001);
+    renderer.render(scene, camera);
+  }
+
+  requestAnimationFrame(animate);
+})();
+</script>
+</body>
+</html>
